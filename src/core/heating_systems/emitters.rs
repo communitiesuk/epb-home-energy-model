@@ -33,6 +33,7 @@ use educe::Educe;
 use itertools::Itertools;
 use ordered_float::OrderedFloat;
 use parking_lot::RwLock;
+use core::panic;
 use std::fmt::Debug;
 use std::ops::Deref;
 use std::sync::atomic::Ordering;
@@ -1263,25 +1264,76 @@ impl Emitters {
             // function being solved will effectively be 0 minus 0, which
             // is not the result we are seeking (unless no other exists)
 
-            let c_n_pairs = self.extract_c_n_pairs();
+            //let c_n_pairs = self.extract_c_n_pairs();
             let thermal_mass = self.thermal_mass;
             let temp_emitter_prev = self.temp_emitter_prev();
-            let root_func = Box::new(move |time_cooldown, args| {
-                let c_n_pairs = c_n_pairs.clone();
-                Self::energy_surplus_during_cooldown_pure(
-                    c_n_pairs,
-                    thermal_mass,
-                    temp_emitter_prev,
-                    time_cooldown,
-                    args,
-                )
-                .expect("energy_surplus_during_cooldown failed to complete")
-            });
 
-            let time_cooldown = root(root_func, timestep, [timestep, energy_demand, temp_rm_prev])?;
+            // let root_func = Box::new(move |time_cooldown, args| {
+            //     let c_n_pairs = c_n_pairs.clone();
+            //     Self::energy_surplus_during_cooldown_pure(
+            //         c_n_pairs,
+            //         thermal_mass,
+            //         temp_emitter_prev,
+            //         time_cooldown,
+            //         args,
+            //     )
+            //     .expect("energy_surplus_during_cooldown failed to complete")
+            // });
+            // let time_cooldown = root(root_func, timestep, [timestep, energy_demand, temp_rm_prev])?;
+            
+            // TRIAL CODE
+            let thermal_mass_val = thermal_mass
+            .expect("thermal_mass expected to be set when calculating cooldown energy surplus");
 
+            let temp_diff_start = temp_emitter_prev - temp_rm_prev;
+
+            // 1. Define the event: Energy Released - Energy Demand = 0
+            let event_func = move |t: f64, y: &[f64; 1]| -> f64 {
+                if t == 0. { return 1.0 } // avoid the event triggering on the first step
+                let temp_diff_emitter_rm = y[0];
+                let temp_emitter_current = temp_rm_prev + temp_diff_emitter_rm;
+                
+                let energy_released = thermal_mass_val * (temp_emitter_prev - temp_emitter_current);
+                let energy_demand_cooldown = energy_demand * t / timestep;
+
+                energy_released - energy_demand_cooldown
+            };
+
+            let terminating_events = [TerminatingEvent::new(&event_func, None)];
+
+            // TODO remove duplicate line
+            let c_n_pairs = self.extract_c_n_pairs();
+
+            // 2. Get the rate equation (power_input is 0.0 during cooldown)
+            let func_temp_emitter_change_rate = 
+                Self::func_temp_emitter_change_rate_pure(c_n_pairs, thermal_mass, 0.0);
+
+            // 3. Run the ODE solver exactly once from t=0 to t=timestep
+            let temp_diff_emitter_rm_results = solve_ivp(
+                func_temp_emitter_change_rate,
+                (0.0, timestep), 
+                [temp_diff_start],
+                terminating_events.as_slice(),
+                1e-10.into(), // very low tolerance to better match Python's approach
+                1e-10.into(), // very low tolerance to better match Python's approach
+            )?;
+
+            // 4. Extract the exact time the energy demand was met
+            let OdeResult { event, .. } = temp_diff_emitter_rm_results;
+
+            let time_cooldown_candidate = if let Some((_, t_event)) = event {
+                t_event
+            } else {
+                // event didn't trigger, so cooldown is whole timestep
+                timestep
+            };
+
+            // if (time_cooldown - time_cooldown_candidate).abs() > 1e-5 {
+            //     dbg!(time_cooldown, time_cooldown_candidate, energy_demand, temp_emitter_req, temp_rm_prev, timestep);
+            // }
+            
             // Limit cooldown time to be within timestep
-            let time_heating_start = 0f64.max(time_cooldown.min(timestep));
+            let time_heating_start = 0f64.max(time_cooldown_candidate.min(timestep));
             // Calculate emitter temperature at heating start time
             let (time_emitter_heating_start, _) = self.temp_emitter(
                 0.0,
