@@ -1314,8 +1314,8 @@ impl Emitters {
                 (0.0, timestep), 
                 [temp_diff_start],
                 terminating_events.as_slice(),
-                1e-10.into(), // very low tolerance to better match Python's approach
-                1e-10.into(), // very low tolerance to better match Python's approach
+                None,
+                None
             )?;
 
             // 4. Extract the exact time the energy demand was met
