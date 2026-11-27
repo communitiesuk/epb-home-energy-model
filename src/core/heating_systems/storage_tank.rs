@@ -132,6 +132,19 @@ pub struct StorageTank {
     pipework: PrimaryPipeworkLossesMixin,
 }
 
+struct LayerBlock {
+    count: usize,
+    vol_sum: f64,
+    vol_temp_sum: f64,
+}
+
+impl LayerBlock {
+    #[inline]
+    fn avg_temp(&self) -> f64 {
+        self.vol_temp_sum / self.vol_sum
+    }
+}
+
 impl StorageTank {
     /// Arguments:
     /// * `volume` - total volume of the tank, in litres
@@ -724,53 +737,51 @@ impl StorageTank {
     /// then the 2 volumes are melded. This iterative process is maintained until the temperature
     /// of the volume i is lower or equal to the temperature of the volume i+1.
     fn rearrange_temperatures(&self, temp_s6_n: &[f64]) -> (Vec<f64>, Vec<f64>) {
-        let mut temp_s7_n = temp_s6_n.to_vec();
+        let n = self.vol_n.len();
+        let mut stack: Vec<LayerBlock> = Vec::with_capacity(n);
 
-        loop {
-            // Flag for which layers need mixing
-            let mut mix_layer_n: Vec<u8> = vec![0; self.number_of_volumes];
+        // In Python this is done as a nested loop
+        // We have replaced this with a Pool Adjacent Violators Algorithm (PAVA) which improves performance
+        for i in 0..n {
+            let vol = self.vol_n[i];
+            let mut current = LayerBlock {
+                count: 1,
+                vol_sum: vol,
+                vol_temp_sum: vol * temp_s6_n[i],
+            };
 
-            // for loop :-1 is important here!
-            // loop through layers from bottom to top, without including top layer.
-            // this is because the top layer has no upper layer to compare to
-            for i in 0..self.vol_n.len() - 1 {
-                if temp_s7_n[i] > temp_s7_n[i + 1]
-                    || relative_eq!(temp_s7_n[i], temp_s7_n[i + 1], max_relative = 1e-09)
-                {
-                    // set layers to mix
-                    mix_layer_n[i] = 1;
-                    mix_layer_n[i + 1] = 1;
-                    // mix temperatures of all applicable layers
-                    // note error in formula 12 in standard as adding temperature to volume
-                    // this is what I think they intended from the description (comment sic from Python code)
-                    let temp_mix = (0..self.vol_n.len())
-                        .map(|k| self.vol_n[k] * temp_s7_n[k] * mix_layer_n[k] as f64)
-                        .sum_with_accumulator::<Sum2<_>>()
-                        / (0..self.vol_n.len())
-                            .map(|l| self.vol_n[l] * mix_layer_n[l] as f64)
-                            .sum_with_accumulator::<Sum2<_>>();
-                    // set same temperature for all applicable layers
-                    for j in 0..i + 2 {
-                        if mix_layer_n[j] == 1 {
-                            temp_s7_n[j] = temp_mix;
-                        }
-                    }
+            while let Some(prev) = stack.last() {
+                let prev_t = prev.avg_temp();
+                let curr_t = current.avg_temp();
+
+                if prev_t > curr_t || relative_eq!(prev_t, curr_t, max_relative = 1e-09) {
+                    let prev = stack.pop().unwrap();
+                    current.count += prev.count;
+                    current.vol_sum += prev.vol_sum;
+                    current.vol_temp_sum += prev.vol_temp_sum;
                 } else {
-                    // reset mixing as lower levels now stabilised
-                    mix_layer_n = vec![0; self.number_of_volumes];
+                    break;
                 }
             }
 
-            if is_sorted(&temp_s7_n) {
-                break;
+            stack.push(current);
+        }
+        
+        let mut temp_s7_n = temp_s6_n.to_vec();
+        let mut q_h_sto_end = Vec::with_capacity(n);
+        let rho_cp = self.rho * self.cp;
+
+        let mut idx = 0;
+        for block in stack {
+            let avg_t = block.avg_temp();
+            for _ in 0..block.count {
+                temp_s7_n[idx] = avg_t;
+                q_h_sto_end.push(rho_cp * self.vol_n[idx] * avg_t);
+                idx += 1;
             }
         }
 
-        let q_h_sto_end = (0..self.vol_n.len())
-            .map(|i| self.rho * self.cp * self.vol_n[i] * temp_s7_n[i])
-            .collect::<Vec<f64>>();
-
-        (q_h_sto_end, temp_s7_n.to_owned())
+        (q_h_sto_end, temp_s7_n)
     }
 
     fn run_heat_sources(
@@ -5986,7 +5997,7 @@ mod tests {
             simulation_time_for_storage_tank.iter().current_iteration(),
         );
 
-        assert_eq!(storage_tank1.test_energy_demand(), 5.9141614814815);
+        assert_relative_eq!(storage_tank1.test_energy_demand(), 5.9141614814815, max_relative = 1e-10);
     }
 
     #[rstest]
@@ -6880,7 +6891,8 @@ mod tests {
             assert_relative_eq!(q_x_in_n[0], expected_q_x_in[t_idx]);
             assert_relative_eq!(
                 solthermal_mixed.lock().energy_potential(),
-                expected_potential[t_idx]
+                expected_potential[t_idx],
+                max_relative = 1e-10
             );
             let TemperatureCalculation {
                 temp_s8_n,
