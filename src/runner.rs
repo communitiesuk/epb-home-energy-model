@@ -1,6 +1,5 @@
+use crate::errors::HemError;
 use crate::{CalculationResult, RunInput};
-#[cfg(feature = "rayon")]
-use rayon::prelude::*;
 use std::collections::HashMap;
 use std::future::Future;
 use std::hash::Hash;
@@ -12,7 +11,7 @@ pub trait RunsBatchedHem {
     fn run_batched_hem(
         &self,
         inputs: &HashMap<Self::Key, RunInput>,
-    ) -> impl Future<Output = Result<HashMap<Self::Key, CalculationResult>, BatchError>>;
+    ) -> impl Future<Output = Result<HashMap<Self::Key, CalculationResult>, BatchError<Self::Key>>>;
 }
 
 pub trait RunsBatchedHemAsync: Send {
@@ -21,16 +20,31 @@ pub trait RunsBatchedHemAsync: Send {
     fn run_batched_hem(
         &self,
         inputs: &HashMap<Self::Key, RunInput>,
-    ) -> impl Future<Output = Result<HashMap<Self::Key, CalculationResult>, BatchError>>;
+    ) -> impl Future<Output = Result<HashMap<Self::Key, CalculationResult>, BatchError<Self::Key>>>;
 }
 
-pub struct BatchError;
+pub enum BatchError<K> {
+    BatchFailed(anyhow::Error),
+    CalculationFailures(Vec<BatchFailure<K>>),
+}
+
+pub struct BatchFailure<K> {
+    pub key: K,
+    pub error: HemError,
+}
+
+impl<K> From<Vec<BatchFailure<K>>> for BatchError<K> {
+    fn from(failures: Vec<BatchFailure<K>>) -> Self {
+        BatchError::CalculationFailures(failures)
+    }
+}
 
 #[cfg(feature = "use-aws-step-functions")]
 pub mod aws_step_functions {
     use crate::output::Output;
     use crate::runner::{BatchError, RunsBatchedHemAsync};
     use crate::{CalculationResult, RunInput};
+    use anyhow::anyhow;
     use aws_sdk_sfn::Client;
     use serde::de::Error;
     use serde_json::value::RawValue;
@@ -64,7 +78,7 @@ pub mod aws_step_functions {
         async fn run_batched_hem(
             &self,
             inputs: &HashMap<Self::Key, RunInput<'_>>,
-        ) -> Result<HashMap<Self::Key, CalculationResult>, BatchError> {
+        ) -> Result<HashMap<Self::Key, CalculationResult>, BatchError<Self::Key>> {
             info!("in run_batched_hem in AwsStepFunctionHemRunner!");
             let (keys, payloads): (Vec<Self::Key>, Vec<_>) = inputs
                 .iter()
@@ -79,29 +93,33 @@ pub mod aws_step_functions {
                     serde_json::from_str::<Box<RawValue>>(&json)
                 })
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| BatchError)?;
+                .map_err(|e| BatchError::BatchFailed(anyhow!(e)))?;
 
             let out = self
                 .client
                 .start_sync_execution()
                 .state_machine_arn(self.state_machine_arn.clone())
-                .input(serde_json::to_string(&payloads).map_err(|_| BatchError)?)
+                .input(
+                    serde_json::to_string(&payloads)
+                        .map_err(|e| BatchError::BatchFailed(anyhow!(e)))?,
+                )
                 .send()
                 .await
-                .map_err(|_| BatchError)?;
+                .map_err(|e| BatchError::BatchFailed(anyhow!(e)))?;
 
             if let Some(output) = out.output() {
-                let outputs: Vec<Output> = serde_json::from_str(output).map_err(|_| BatchError)?;
+                let outputs: Vec<Output> = serde_json::from_str(output)
+                    .map_err(|e| BatchError::BatchFailed(anyhow!(e)))?;
                 let calculation_results: HashMap<Self::Key, CalculationResult> = outputs
                     .into_iter()
                     .enumerate()
                     .map(|(i, output)| {
-                        Ok::<(Self::Key, CalculationResult), BatchError>((
+                        Ok::<(Self::Key, CalculationResult), BatchError<Self::Key>>((
                             keys[i].clone(),
                             CalculationResult::new(
                                 Arc::new(
                                     serde_json::from_str(payloads[i].get())
-                                        .map_err(|_| BatchError)?,
+                                        .map_err(|e| BatchError::BatchFailed(anyhow!(e)))?,
                                 ),
                                 output,
                             ),
@@ -110,7 +128,9 @@ pub mod aws_step_functions {
                     .collect::<Result<_, _>>()?;
                 Ok(calculation_results)
             } else {
-                Err(BatchError)
+                Err(BatchError::BatchFailed(anyhow!(
+                    "No response received from step function!"
+                )))
             }
         }
     }
@@ -118,48 +138,101 @@ pub mod aws_step_functions {
 
 #[cfg(feature = "rayon")]
 pub mod rayon {
+    use crate::errors::HemError;
+    use crate::input::Input;
     use crate::output_writer::OutputWriter;
-    use crate::runner::{BatchError, RunsBatchedHemAsync};
-    use crate::{CalculationResult, RunInput};
+    use crate::runner::{BatchError, BatchFailure, RunsBatchedHemAsync};
+    use crate::{run_project, CalculationResult, RunInput};
+    use anyhow::anyhow;
     use rayon::prelude::*;
     use std::collections::HashMap;
     use std::hash::Hash;
     use std::marker::PhantomData;
-    use std::sync::Arc;
 
-    struct RayonRunner<'a, T> {
-        output_writer: &'a dyn OutputWriter,
+    struct RayonRunner<T, U: OutputWriter> {
+        output_writer: U,
+        heat_balance: bool,
+        detailed_output_heating_cooling: bool,
         _key: PhantomData<T>,
     }
 
-    impl<'a, T> RayonRunner<'a, T> {
-        pub fn new(output_writer: &'a dyn OutputWriter) -> Self<'a> {
-            Self(PhantomData)
+    impl<T, U> RayonRunner<T, U>
+    where
+        U: OutputWriter,
+    {
+        pub fn new(
+            output_writer: U,
+            heat_balance: Option<bool>,
+            detailed_output_heating_cooling: Option<bool>,
+        ) -> Self {
+            let heat_balance = heat_balance.unwrap_or(false);
+            let detailed_output_heating_cooling = detailed_output_heating_cooling.unwrap_or(false);
+
+            Self {
+                output_writer,
+                heat_balance,
+                detailed_output_heating_cooling,
+                _key: PhantomData,
+            }
         }
     }
 
-    impl<T: Hash + Eq + Send + Sync + Clone> RunsBatchedHemAsync for RayonRunner<T> {
+    impl<T: Hash + Eq + Send + Sync + Clone, U: OutputWriter> RunsBatchedHemAsync
+        for RayonRunner<T, U>
+    {
         type Key = T;
 
         async fn run_batched_hem(
             &self,
             inputs: &HashMap<Self::Key, RunInput<'_>>,
-        ) -> Result<HashMap<Self::Key, CalculationResult>, BatchError> {
-            inputs
+        ) -> Result<HashMap<Self::Key, CalculationResult>, BatchError<Self::Key>> {
+            let results: HashMap<Self::Key, Result<CalculationResult, HemError>> = inputs
                 .par_iter()
                 .map(|(key, input)| {
-                    Ok::<(Self::Key, CalculationResult), BatchError>((
+                    let input: Result<Input, HemError> = match input {
+                        RunInput::Json(json) => serde_json::from_value(json.clone())
+                            .map_err(|err| HemError::InvalidRequest(anyhow!(err))),
+                        RunInput::Read(read) => {
+                            let mut reader = read.write();
+                            serde_json::from_reader(&mut *reader)
+                                .map_err(|err| HemError::InvalidRequest(anyhow!(err)))
+                        }
+                    };
+
+                    (
                         key.clone(),
-                        CalculationResult::new(
-                            Arc::new(
-                                serde_json::from_str(input.payload.get())
-                                    .map_err(|_| BatchError)?,
-                            ),
-                            input.output,
-                        ),
-                    ))
+                        input.and_then(|input| {
+                            run_project(
+                                input,
+                                None,
+                                None,
+                                self.heat_balance,
+                                self.detailed_output_heating_cooling,
+                            )
+                        }),
+                    )
                 })
-                .collect::<Result<_, _>>()
+                .collect();
+
+            let mut calculation_results = HashMap::default();
+            let mut errors: Vec<BatchFailure<Self::Key>> = Vec::new();
+
+            for (key, result) in results {
+                match result {
+                    Ok(calculation_result) => {
+                        calculation_results.insert(key, calculation_result);
+                    }
+                    Err(err) => {
+                        errors.push(BatchFailure { key, error: err });
+                    }
+                }
+            }
+
+            if errors.is_empty() {
+                Ok(calculation_results)
+            } else {
+                Err(errors.into())
+            }
         }
     }
 }
