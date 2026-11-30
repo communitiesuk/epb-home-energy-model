@@ -54,7 +54,7 @@ use std::ops::AddAssign;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, LazyLock};
 use thiserror::Error;
-use tracing::{debug, info, instrument};
+use tracing::{debug, instrument};
 
 pub const HEM_VERSION: &str = "1.0.0a9";
 pub const HEM_VERSION_DATE: &str = "2026-07-29";
