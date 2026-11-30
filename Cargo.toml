@@ -34,7 +34,7 @@ interp = "2.1.1"
 itertools = "0.15.0"
 jsonschema = { version = "0.63.2", default-features = false, features = ["macros"] }
 monostate = "1.0.2"
-nalgebra = "0.34.2"
+nalgebra = "0.35.0"
 ordered-float = "5.5.1"
 parking_lot = "0.13.0"
 petgraph = "0.8.3"
