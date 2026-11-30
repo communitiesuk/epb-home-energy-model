@@ -64,15 +64,15 @@ const T_E_REF: f64 = 293.15;
 const T_0_ABS: f64 = 273.15;
 
 /// Discharge coefficient for windows (BS EN 16798-7:2017 Section B.3.2.1).
-const _C_D_WINDOW: f64 = 0.67;
+const C_D_WINDOW: f64 = 0.67;
 /// Flow exponent for windows (BS EN 16798-7:2017 Section B.3.2.2).
-const _N_W_WINDOW: f64 = 0.5;
+const N_W_WINDOW: f64 = 0.5;
 /// Number of divisions applied to each openable section of a window
 /// (BS EN 16798-7:2017 Annex B.3.3.10). Each section is internally split into
 /// _N_W_DIV + 1 equal-height divisions for the bidirectional flow calculation
 /// (equation 55). The standard treats this as a nationally-set value; the UK
 /// methodology uses the Annex B recommended value of 1.
-const _N_W_DIV: usize = 1;
+const N_W_DIV: usize = 1;
 
 // In Python this is defined in InfiltrationVentilation.calculate_internal_reference_pressure
 const INTERVAL_EXPANSION_LIST: [f64; 9] = [1., 5., 10., 15., 20., 40., 50., 100., 200.];
@@ -714,7 +714,7 @@ impl WindowPart {
         Self {
             a_w_max: max_opening_area,
             z: midheight + ventilation_zone_base_height,
-            divisions: (1..(_N_W_DIV + 2))
+            divisions: (1..(N_W_DIV + 2))
                 .map(|j| {
                     WindowDivision::new(
                         midheight,
@@ -740,7 +740,7 @@ impl WindowPart {
     ///     r_w_arg -- ratio of window opening (0-1).
     fn calculate_flow_coeff(&self, r_w_arg: f64) -> f64 {
         let a_w = self.calculate_open_area(r_w_arg);
-        3600. * _C_D_WINDOW * a_w * (2. / p_a_ref()).powf(_N_W_WINDOW)
+        3600. * C_D_WINDOW * a_w * (2. / p_a_ref()).powf(N_W_WINDOW)
     }
 
     /// Sum positive (entering) and negative (leaving) volume airflows across
@@ -840,8 +840,8 @@ impl WindowDivision {
         division_number: usize,
     ) -> f64 {
         midheight - free_area_height / 2.0
-            + free_area_height / (2 * (_N_W_DIV + 1)) as f64
-            + (free_area_height / (_N_W_DIV + 1) as f64) * (division_number - 1) as f64
+            + free_area_height / (2 * (N_W_DIV + 1)) as f64
+            + (free_area_height / (N_W_DIV + 1) as f64) * (division_number - 1) as f64
     }
 
     ///Airflow through this division from the internal reference pressure (equation 53).
@@ -871,9 +871,9 @@ impl WindowDivision {
             p_z_ref,
         );
 
-        c_w_path / (_N_W_DIV + 1) as f64
+        c_w_path / (N_W_DIV + 1) as f64
             * delta_p_path.signum()
-            * delta_p_path.abs().powf(_N_W_WINDOW)
+            * delta_p_path.abs().powf(N_W_WINDOW)
     }
 }
 
