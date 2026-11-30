@@ -6,7 +6,7 @@ use std::hash::Hash;
 
 /// Public trait defining how multiple HEM calculations can be run together, whether serially, in parallel on the same machine, or fanned out to different computing nodes.
 pub trait RunsBatchedHem {
-    type Key: Hash + Eq;
+    type Key: Hash + Eq + PartialOrd;
 
     fn run_batched_hem(
         &self,
@@ -15,7 +15,7 @@ pub trait RunsBatchedHem {
 }
 
 pub trait RunsBatchedHemAsync: Send {
-    type Key: Hash + Eq + Send + Sync;
+    type Key: Hash + Eq + Send + Sync + PartialOrd;
 
     fn run_batched_hem(
         &self,
