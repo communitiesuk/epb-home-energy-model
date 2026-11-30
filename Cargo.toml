@@ -32,10 +32,10 @@ indexmap = { version = "2.13.1", features = ["serde", "arbitrary"] }
 indicatif = { version = "0.18.4", optional = true }
 interp = "2.1.1"
 itertools = "0.15.0"
-jsonschema = { version = "0.61.0", default-features = false, features = ["macros"] }
+jsonschema = { version = "0.63.2", default-features = false, features = ["macros"] }
 monostate = "1.0.2"
 nalgebra = "0.34.2"
-ordered-float = "5.3.0"
+ordered-float = "5.5.1"
 parking_lot = "0.13.0"
 petgraph = "0.8.3"
 polyfit-rs = "0.2.2"
@@ -58,7 +58,7 @@ tracing-subscriber = { version = "0.3.23", optional = true }
 divan = { package = "codspeed-divan-compat", version = "6.1.0" }
 pretty_assertions = "1.4.1"
 rayon = "1.12.0"
-rstest = "0.28.0"
+rstest = "0.29.1"
 visibility = "0.1.1"
 walkdir = "2.5.0"
 
