@@ -23,17 +23,20 @@ pub trait RunsBatchedHemAsync: Send {
     ) -> impl Future<Output = Result<HashMap<Self::Key, CalculationResult>, BatchError<Self::Key>>>;
 }
 
-pub enum BatchError<K> {
+pub enum BatchError<K: Hash + Eq + PartialOrd> {
     BatchFailed(anyhow::Error),
     CalculationFailures(Vec<BatchFailure<K>>),
 }
 
-pub struct BatchFailure<K> {
+pub struct BatchFailure<K: Hash + Eq + PartialOrd> {
     pub key: K,
     pub error: HemError,
 }
 
-impl<K> From<Vec<BatchFailure<K>>> for BatchError<K> {
+impl<K> From<Vec<BatchFailure<K>>> for BatchError<K>
+where
+    K: Hash + Eq + PartialOrd,
+{
     fn from(failures: Vec<BatchFailure<K>>) -> Self {
         BatchError::CalculationFailures(failures)
     }
