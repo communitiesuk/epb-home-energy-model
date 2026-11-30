@@ -4,7 +4,7 @@ use crate::compare_floats::{max_of_2, min_of_2};
 use crate::core::simulation_time::{SimulationTimeIterator, Timestep, HOURS_IN_DAY};
 use crate::core::units::{Orientation360, DAYS_PER_YEAR, HOURS_PER_DAY};
 use crate::input::ExternalConditionsInput;
-use accurate::{sum::Sum2, traits::*};
+use crate::summing::precise_sum;
 use anyhow::{anyhow, bail};
 #[cfg(test)]
 use approx::{AbsDiffEq, RelativeEq};
@@ -151,6 +151,7 @@ pub struct ExternalConditions {
     solar_azimuth_angles: Vec<f64>,
     f1_circumsolar_brightness_coefficients: Vec<f64>,
     f2_horizontal_brightness_coefficients: Vec<f64>,
+    sun_vectors: Vec<[f64; 3]>,
 }
 
 /// Arguments:
@@ -332,6 +333,16 @@ impl ExternalConditions {
             })
             .collect::<Vec<f64>>();
 
+        let simtime = simulation_time.clone();
+
+        // these are used in solar_angle_of_incidence
+        // we pre-calculate them for each timestep here
+        let sun_vectors = simtime.map(|it| {
+            let solar_declination =  solar_declinations[it.current_day() as usize];
+            let solar_hour_angle = solar_hour_angles[it.current_hour() as usize];
+            Self::sun_vector(latitude, solar_declination, solar_hour_angle)
+        }).collect_vec();
+
         Self {
             air_temps,
             air_temp_annual: OnceLock::new(),
@@ -354,6 +365,7 @@ impl ExternalConditions {
             solar_azimuth_angles,
             f1_circumsolar_brightness_coefficients,
             f2_horizontal_brightness_coefficients,
+            sun_vectors,
         }
     }
 
@@ -381,11 +393,7 @@ impl ExternalConditions {
                 return None;
             }
 
-            let sum: f64 = self
-                .air_temps
-                .iter()
-                .copied()
-                .sum_with_accumulator::<Sum2<_>>();
+            let sum: f64 = precise_sum(&self.air_temps);
             Some(sum / self.air_temps.len() as f64)
         })
     }
@@ -403,10 +411,7 @@ impl ExternalConditions {
                 let (idx_start, idx_end) = (idx_start as usize, idx_end as usize);
                 // Get air temperatures for the current month
                 let air_temps_month = &self.air_temps[idx_start..idx_end];
-                let sum: f64 = air_temps_month
-                    .iter()
-                    .copied()
-                    .sum_with_accumulator::<Sum2<_>>();
+                let sum: f64 = precise_sum(air_temps_month);
                 sum / air_temps_month.len() as f64
             })
     }
@@ -448,11 +453,7 @@ impl ExternalConditions {
             bail!("Expected external conditions to contain wind_speeds for entire year")
         }
 
-        let sum: f64 = self
-            .wind_speeds
-            .iter()
-            .copied()
-            .sum_with_accumulator::<Sum2<_>>();
+        let sum: f64 = precise_sum(&self.wind_speeds);
 
         Ok(sum / self.wind_speeds.len() as f64)
     }
@@ -526,26 +527,46 @@ impl ExternalConditions {
         orientation: Orientation360,
         timestep: Timestep,
     ) -> f64 {
-        //set up/ shadow some vars as radians for trig stuff
-        let tilt = tilt.to_radians();
-        let orientation_180 = orientation.transform_to_180().to_radians();
-        let latitude = self.latitude.to_radians();
-        let solar_declination: f64 =
-            self.solar_declinations[timestep.current_day() as usize].to_radians();
-        let solar_hour_angle: f64 =
-            self.solar_hour_angles[timestep.current_hour() as usize].to_radians();
+        // NOTE in Python this is done in a single function
+        // but we have split it into this, sun_vector, surface_normal
+        // and cos_angle_of_incidence
+        // to allow only calculating the sun_vectors once per timestep
+        let normal = Self::surface_normal(tilt, orientation);
+        let sun = self.sun_vectors[timestep.index];
+        Self::cos_angle_of_incidence(normal, sun)
+            .clamp(-1.0, 1.0)
+            .acos()
+            .to_degrees()
+    }
 
-        (solar_declination.sin() * latitude.sin() * tilt.cos()
-            - solar_declination.sin() * latitude.cos() * tilt.sin() * orientation_180.cos()
-            + solar_declination.cos() * latitude.cos() * tilt.cos() * solar_hour_angle.cos()
-            + solar_declination.cos()
-                * latitude.sin()
-                * tilt.sin()
-                * orientation_180.cos()
-                * solar_hour_angle.cos()
-            + solar_declination.cos() * tilt.sin() * orientation_180.sin() * solar_hour_angle.sin())
-        .acos()
-        .to_degrees()
+    pub(crate) fn sun_vector(latitude: f64, solar_declination: f64, solar_hour_angle: f64) -> [f64; 3] {
+        let (sin_lat, cos_lat) = latitude.to_radians().sin_cos();
+        let (sin_dec, cos_dec) = solar_declination
+            .to_radians()
+            .sin_cos();
+        let (sin_ha, cos_ha) = solar_hour_angle
+            .to_radians()
+            .sin_cos();
+
+        [
+            cos_dec * sin_lat * cos_ha - sin_dec * cos_lat,
+            cos_dec * sin_ha,
+            sin_dec * sin_lat + cos_dec * cos_lat * cos_ha,
+        ]
+    }
+
+    fn surface_normal(tilt: f64, orientation: Orientation360) -> [f64; 3] {
+        let (sin_tilt, cos_tilt) = tilt.to_radians().sin_cos();
+        let (sin_ori, cos_ori) = orientation.transform_to_180().to_radians().sin_cos();
+        [
+            sin_tilt * cos_ori,
+            sin_tilt * sin_ori,
+            cos_tilt,
+        ]
+    }
+
+    fn cos_angle_of_incidence(normal: [f64; 3], sun: [f64; 3]) -> f64 {
+        normal[0] * sun[0] + normal[1] * sun[1] + normal[2] * sun[2]
     }
 
     /// calculates the azimuth angle between sun and the inclined surface,
@@ -606,11 +627,12 @@ impl ExternalConditions {
         // orientation    -- is the orientation angle of the inclined surface, expressed as the
         //                   geographical azimuth angle of the horizontal projection of the inclined
         //                   surface normal, 0 to 360, in degrees;
+        let normal = Self::surface_normal(tilt, orientation);
+        let sun = self.sun_vectors[timestep.index];
+
         let direct_irradiance = self.direct_beam_radiation(timestep.index)
-            * self
-                .solar_angle_of_incidence(tilt, orientation, timestep)
-                .to_radians()
-                .cos();
+            * Self::cos_angle_of_incidence(normal, sun);
+
         if direct_irradiance < 0.0 {
             0.0
         } else {
@@ -631,11 +653,13 @@ impl ExternalConditions {
         // #dimensionless parameters a & b
         // #describing the incidence-weighted solid angle sustained by the circumsolar region as seen
         // #respectively by the tilted surface and the horizontal.
+
+        let sun = self.sun_vectors[timestep.index];
+        let normal = Self::surface_normal(tilt, orientation);
+
         let a = max_of_2(
             0.,
-            self.solar_angle_of_incidence(tilt, orientation, timestep)
-                .to_radians()
-                .cos(),
+            Self::cos_angle_of_incidence(normal, sun)
         );
         let b = max_of_2(
             85.0f64.to_radians().cos(),
@@ -664,13 +688,20 @@ impl ExternalConditions {
 
         // #first set up parameters needed for the calculation
         let diffuse_horizontal_radiation = self.diffuse_horizontal_radiation(timestep.index);
+
+        // We can return all zeroes if there is zero diffuse horizontal radiation
+        // to improve performance
+        if diffuse_horizontal_radiation == 0. {
+            return DiffuseIrradiance(0.0, 0.0, 0.0, 0.0);
+        }
+
         let f1 = self.f1_circumsolar_brightness_coefficients[timestep.index];
         let f2 = self.f2_horizontal_brightness_coefficients[timestep.index];
 
         // # Calculate components of diffuse radiation
         let diffuse_irr_sky =
             diffuse_horizontal_radiation * (1.0 - f1) * ((1.0 + tilt.to_radians().cos()) / 2.0);
-        let diffuse_irr_circumsolar = self.circumsolar_irradiance(tilt, orientation, timestep);
+        let diffuse_irr_circumsolar = self.circumsolar_irradiance(diffuse_horizontal_radiation, tilt, orientation, timestep);
         let diffuse_irr_horiz = diffuse_horizontal_radiation * f2 * tilt.to_radians().sin();
 
         DiffuseIrradiance(
@@ -710,11 +741,12 @@ impl ExternalConditions {
     ///                  surface normal, 0 to 360, in degrees;
     fn circumsolar_irradiance(
         &self,
+        diffuse_horizontal_radiation: f64,
         tilt: f64,
         orientation: Orientation360,
         timestep: Timestep,
     ) -> f64 {
-        self.diffuse_horizontal_radiation(timestep.index)
+            diffuse_horizontal_radiation
             * self.f1_circumsolar_brightness_coefficients[timestep.index]
             * self.a_over_b(tilt, orientation, timestep)
     }
@@ -733,8 +765,10 @@ impl ExternalConditions {
         orientation: Orientation360,
         timestep: Timestep,
     ) -> f64 {
+        // TODO do we need to call all of these?
+        let diffuse_horizontal_radiation = self.diffuse_horizontal_radiation(timestep.index);
         self.direct_irradiance(tilt, orientation, timestep)
-            + self.circumsolar_irradiance(tilt, orientation, timestep)
+            + self.circumsolar_irradiance(diffuse_horizontal_radiation, tilt, orientation, timestep)
     }
 
     /// calculates the total diffuse irradiance on an inclined surface excluding circumsolar
@@ -3951,6 +3985,7 @@ mod tests {
         for (t_idx, t_it) in simulation_time.iter().enumerate() {
             assert_relative_eq!(
                 external_conditions.circumsolar_irradiance(
+                    external_conditions.diffuse_horizontal_radiation(t_idx),
                     0.,
                     Orientation360::create_from_180(0.).unwrap(),
                     t_it
@@ -3972,6 +4007,7 @@ mod tests {
         for (t_idx, t_it) in simulation_time.iter().enumerate() {
             assert_eq!(
                 external_conditions.circumsolar_irradiance(
+                    external_conditions.diffuse_horizontal_radiation(t_idx),
                     90.,
                     Orientation360::create_from_180(180.).unwrap(),
                     t_it
@@ -3983,6 +4019,7 @@ mod tests {
         for (t_idx, t_it) in simulation_time.iter().enumerate() {
             assert_eq!(
                 external_conditions.circumsolar_irradiance(
+                    external_conditions.diffuse_horizontal_radiation(t_idx),
                     180.,
                     Orientation360::create_from_180(-180.).unwrap(),
                     t_it
