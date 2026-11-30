@@ -6,7 +6,7 @@ use std::hash::Hash;
 
 /// Public trait defining how multiple HEM calculations can be run together, whether serially, in parallel on the same machine, or fanned out to different computing nodes.
 pub trait RunsBatchedHem {
-    type Key: Hash + Eq + PartialOrd;
+    type Key: Hash + Eq + Ord;
 
     fn run_batched_hem(
         &self,
@@ -15,7 +15,7 @@ pub trait RunsBatchedHem {
 }
 
 pub trait RunsBatchedHemAsync: Send {
-    type Key: Hash + Eq + Send + Sync + PartialOrd;
+    type Key: Hash + Eq + Send + Sync + Ord;
 
     fn run_batched_hem(
         &self,
@@ -23,19 +23,19 @@ pub trait RunsBatchedHemAsync: Send {
     ) -> impl Future<Output = Result<HashMap<Self::Key, CalculationResult>, BatchError<Self::Key>>>;
 }
 
-pub enum BatchError<K: Hash + Eq + PartialOrd> {
+pub enum BatchError<K: Hash + Eq + Ord> {
     BatchFailed(anyhow::Error),
     CalculationFailures(Vec<BatchFailure<K>>),
 }
 
-pub struct BatchFailure<K: Hash + Eq + PartialOrd> {
+pub struct BatchFailure<K: Hash + Eq + Ord> {
     pub key: K,
     pub error: HemError,
 }
 
 impl<K> From<Vec<BatchFailure<K>>> for BatchError<K>
 where
-    K: Hash + Eq + PartialOrd,
+    K: Hash + Eq + Ord,
 {
     fn from(failures: Vec<BatchFailure<K>>) -> Self {
         BatchError::CalculationFailures(failures)
