@@ -59,7 +59,7 @@ trait-variant = "0.1.2"
 divan = { package = "codspeed-divan-compat", version = "6.1.0" }
 pretty_assertions = "1.4.1"
 rayon = "1.12.0"
-rstest = "0.28.0"
+rstest = "0.29.0"
 visibility = "0.1.1"
 walkdir = "2.5.0"
 
