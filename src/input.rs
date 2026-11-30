@@ -6467,12 +6467,12 @@ pub struct MechanicalVentilationLeakageWhenStopped {
     /// Type of back-draught protection fitted, observed at the fan: a damper on the fan body,
     /// a flap or cowl at the outside terminal, or none. Where a fan has both, enter the damper,
     /// which governs the leakage
-    back_draught_protection: BackDraughtProtection,
+    pub(crate) back_draught_protection: BackDraughtProtection,
 
     /// Nominal diameter of the fan's air path, taken from the product data or measured on site.
     /// Only the two sizes for which leakage has been measured can be given; enter the nearer of
     /// them for a fan of any other size
-    diameter: ExtractFanDiameter,
+    pub(crate) diameter: ExtractFanDiameter,
 }
 
 fn validate_measured_combination(
@@ -6490,7 +6490,7 @@ fn validate_measured_combination(
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize_enum_str, PartialEq, Serialize_enum_str)]
+#[derive(Clone, Copy, Debug, Deserialize_enum_str, Eq, Hash, PartialEq, Serialize_enum_str)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum BackDraughtProtection {
     #[serde(rename = "internal damper")]
@@ -6501,7 +6501,7 @@ pub enum BackDraughtProtection {
     None,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize_enum_str, PartialEq, Serialize_enum_str)]
+#[derive(Clone, Copy, Debug, Deserialize_enum_str, Eq, Hash, PartialEq, Serialize_enum_str)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum ExtractFanDiameter {
     #[serde(rename = "100 mm")]
