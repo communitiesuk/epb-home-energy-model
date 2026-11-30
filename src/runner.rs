@@ -149,7 +149,7 @@ pub mod rayon {
     use std::hash::Hash;
     use std::marker::PhantomData;
 
-    struct RayonRunner<T, U: OutputWriter> {
+    pub struct RayonRunner<T, U: OutputWriter> {
         output_writer: U,
         heat_balance: bool,
         detailed_output_heating_cooling: bool,
