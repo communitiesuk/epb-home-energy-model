@@ -73,7 +73,7 @@ pub mod aws_step_functions {
         }
     }
 
-    impl<'a, T: Hash + Eq + Send + Sync + Clone> RunsBatchedHemAsync
+    impl<'a, T: Hash + Eq + Ord + Send + Sync + Clone> RunsBatchedHemAsync
         for AwsStepFunctionHemRunner<'a, T>
     {
         type Key = T;
@@ -180,7 +180,7 @@ pub mod rayon {
         }
     }
 
-    impl<T: Hash + Eq + Send + Sync + Clone, U: OutputWriter> RunsBatchedHemAsync
+    impl<T: Hash + Eq + Ord + Send + Sync + Clone, U: OutputWriter> RunsBatchedHemAsync
         for RayonRunner<T, U>
     {
         type Key = T;
