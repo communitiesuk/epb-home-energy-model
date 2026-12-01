@@ -236,7 +236,7 @@ pub fn run_project_from_input_file(
             let evaluation = CORE_SCHEMA_VALIDATOR.evaluate(&input);
             if !evaluation.flag().valid {
                 bail!(
-                    "Wrapper formed invalid JSON for the core schema: {}",
+                    "Input JSON failed a checked against the core HEM schema: {}",
                     evaluation
                         .iter_errors()
                         .map(|e| format!("{}: {}", e.instance_location, e.error))
