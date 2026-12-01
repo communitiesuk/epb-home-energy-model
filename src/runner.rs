@@ -96,19 +96,28 @@ pub mod aws_step_functions {
                     serde_json::from_str::<Box<RawValue>>(&json)
                 })
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| BatchError::BatchFailed(anyhow!(e)))?;
+                .map_err(|e| {
+                    BatchError::BatchFailed(anyhow!(
+                        "Error happened while parsing payloads for step function: {e:?}"
+                    ))
+                })?;
 
             let out = self
                 .client
                 .start_sync_execution()
                 .state_machine_arn(self.state_machine_arn.clone())
-                .input(
-                    serde_json::to_string(&payloads)
-                        .map_err(|e| BatchError::BatchFailed(anyhow!(e)))?,
-                )
+                .input(serde_json::to_string(&payloads).map_err(|e| {
+                    BatchError::BatchFailed(anyhow!(
+                        "Error happened while serializing payloads for step function: {e:?}"
+                    ))
+                })?)
                 .send()
                 .await
-                .map_err(|e| BatchError::BatchFailed(anyhow!(e)))?;
+                .map_err(|e| {
+                    BatchError::BatchFailed(anyhow!(
+                        "Error happened while invoking step function: {e:?}"
+                    ))
+                })?;
 
             if let Some(output) = out.output() {
                 let outputs: Vec<Output> = serde_json::from_str(output)
@@ -122,7 +131,7 @@ pub mod aws_step_functions {
                             CalculationResult::new(
                                 Arc::new(
                                     serde_json::from_str(payloads[i].get())
-                                        .map_err(|e| BatchError::BatchFailed(anyhow!(e)))?,
+                                        .map_err(|e| BatchError::BatchFailed(anyhow!("Error happened while deserialising HEM calculation results from step function: {e:?}")))?,
                                 ),
                                 output,
                             ),
