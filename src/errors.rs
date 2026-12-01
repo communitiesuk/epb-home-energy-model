@@ -14,6 +14,8 @@ pub enum HemError {
     ErrorInPostprocessing(PostprocessingError),
     #[error("General uncaught error: {0}")]
     GeneralPanic(String),
+    #[error("An error occurred in the infrastructure in which HEM was running: {0}")]
+    Infrastructure(String),
     #[error("{0}")]
     NotImplemented(NotImplementedError),
 }
