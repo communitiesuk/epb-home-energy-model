@@ -2577,43 +2577,6 @@ fn validate_dhw_tests_inputs(
     Ok(())
 }
 
-// fn validate_dry_core_output(
-//     output_data: &[[f64; 2]],
-//     field: &str,
-// ) -> Result<(), serde_valid::validation::Error> {
-//     //ensure body of data has at least 2 pairs
-//     if output_data.len() < 2 {
-//         return custom_validation_error(format!(
-//             "The field {field} for an electric storage heater must have at least 2 pairs of data."
-//         ));
-//     }
-//
-//     // Convert ESH_***_output to NumPy arrays without sorting
-//     let soc_values = output_data.iter().map(|f| f[0]).collect_vec();
-//
-//     // Validate that SOC array is in strictly increasing order
-//     if !soc_values.iter().tuple_windows().all(|(a, b)| a <= b) {
-//         return custom_validation_error(format!(
-//             "{field} SOC values must be in increasing order (from 0.0 to 1.0)."
-//         ));
-//     }
-//
-//     // Validate that both SOC arrays start at 0.0 and end at 1.0
-//     if !is_close!(*soc_values.first().unwrap(), 0.) {
-//         return custom_validation_error(format!(
-//             "The first SOC value in {field} must be 0.0 (fully discharged)."
-//         ));
-//     }
-//
-//     if !is_close!(*soc_values.last().unwrap(), 1.) {
-//         return custom_validation_error(format!(
-//             "The last SOC value in {field} must be 1.0 (fully charged)."
-//         ));
-//     }
-//
-//     Ok(())
-// }
-
 #[derive(Clone, Copy, Debug, Deserialize_enum_str, PartialEq, Serialize_enum_str)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub(crate) enum HeatSourceControlType {
