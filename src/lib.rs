@@ -56,8 +56,8 @@ use std::sync::{Arc, LazyLock};
 use thiserror::Error;
 use tracing::{debug, instrument};
 
-pub const HEM_VERSION: &str = "1.0.0a9";
-pub const HEM_VERSION_DATE: &str = "2026-07-29";
+pub const HEM_VERSION: &str = "1.0.0a10";
+pub const HEM_VERSION_DATE: &str = "2026-11-30";
 
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
