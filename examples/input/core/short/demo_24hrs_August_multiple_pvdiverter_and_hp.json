@@ -623,8 +623,8 @@
                     "EnergySupply": "mains elec",
                     "Controlmin": "always_off",
                     "Controlmax": "setpoint_temp_max",
-                    "heater_position": 0.0,
-                    "thermostat_position": 0.0
+                    "heater_position": 0.1,
+                    "thermostat_position": 0.1
                 },
                 "hp": {
                     "type": "HeatSourceWet",

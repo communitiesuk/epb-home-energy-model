@@ -2351,6 +2351,18 @@
           "description": "How long before heating period the system should switch on (unit: hours)",
           "title": "Advanced Start"
         },
+        "anticipate_setpoint_change": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SetpointChangeDirection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Direction of setpoint change that advanced start also anticipates once a setpoint is scheduled, by moving to the new setpoint up to advanced_start hours ahead of the change. If omitted, advanced start anticipates only the start of a scheduled period"
+        },
         "default_to_max": {
           "anyOf": [
             {
@@ -2565,7 +2577,7 @@
           "description": "The location of the battery (inside/outside)"
         },
         "capacity": {
-          "description": "The maximum capacity of the battery (unit: kWh)",
+          "description": "Usable energy storage capacity of the battery when new, after any reserve held back by the battery management system or inverter, rather than its nominal capacity. The battery may be discharged to empty within this capacity (unit: kWh)",
           "exclusiveMinimum": 0,
           "title": "Capacity",
           "type": "number"
@@ -2601,7 +2613,7 @@
           "type": "number"
         },
         "minimum_charge_rate_one_way_trip": {
-          "description": "The minimum charge rate one way trip the battery allows (unit: kW)",
+          "description": "Charging power below which the battery accepts no charge from on-site generation. When the surplus available to charge the battery is below this figure, none of it is accepted in that timestep. In a timestep where the battery is charging from the grid, the limit applies to neither the grid electricity nor the on-site generation (unit: kW)",
           "minimum": 0,
           "title": "Minimum Charge Rate One Way Trip",
           "type": "number"
@@ -3554,7 +3566,7 @@
         "thermostat_position": {
           "anyOf": [
             {
-              "maximum": 1,
+              "exclusiveMaximum": 1,
               "minimum": 0,
               "type": "number"
             },
@@ -3563,7 +3575,7 @@
             }
           ],
           "default": null,
-          "description": "Vertical position of the thermostat within the tank, as a fraction of the tank height (0 = bottom, 1 = top). Dimensionless. Required for StorageTank but not for SmartHotWaterTank.",
+          "description": "Vertical position of the thermostat within the tank, as a fraction of the tank height (0 = bottom, 1 = top). Dimensionless. Required for a StorageTank, and must be omitted for a SmartHotWaterTank.",
           "title": "Thermostat Position"
         },
         "vol_hw_daily_average": {
@@ -4760,13 +4772,13 @@
             }
           ],
           "default": null,
-          "description": "Upper operating limit for flow temperature (unit: \u00b0C). Optional.",
+          "description": "Upper operating limit for flow temperature (unit: \u00b0C). Required where the heat source is a heat pump; not used by other heat source types.",
           "title": "Temp Flow Limit Upper"
         },
         "thermostat_position": {
           "anyOf": [
             {
-              "maximum": 1,
+              "exclusiveMaximum": 1,
               "minimum": 0,
               "type": "number"
             },
@@ -4775,7 +4787,7 @@
             }
           ],
           "default": null,
-          "description": "Vertical position of the thermostat within the tank, as a fraction of the tank height (0 = bottom, 1 = top). Dimensionless. Required for StorageTank but not for SmartHotWaterTank.",
+          "description": "Vertical position of the thermostat within the tank, as a fraction of the tank height (0 = bottom, 1 = top). Dimensionless. Required for a StorageTank, and must be omitted for a SmartHotWaterTank.",
           "title": "Thermostat Position"
         }
       },
@@ -5451,7 +5463,7 @@
         "thermostat_position": {
           "anyOf": [
             {
-              "maximum": 1,
+              "exclusiveMaximum": 1,
               "minimum": 0,
               "type": "number"
             },
@@ -5460,7 +5472,7 @@
             }
           ],
           "default": null,
-          "description": "Vertical position of the thermostat within the tank, as a fraction of the tank height (0 = bottom, 1 = top). Dimensionless. Required for StorageTank but not for SmartHotWaterTank.",
+          "description": "Vertical position of the thermostat within the tank, as a fraction of the tank height (0 = bottom, 1 = top). Dimensionless. Required for a StorageTank, and must be omitted for a SmartHotWaterTank.",
           "title": "Thermostat Position"
         }
       },
@@ -6639,6 +6651,15 @@
       "title": "ScheduleUnit",
       "type": "string"
     },
+    "SetpointChangeDirection": {
+      "description": "Direction of a change in setpoint.",
+      "enum": [
+        "rising",
+        "falling"
+      ],
+      "title": "SetpointChangeDirection",
+      "type": "string"
+    },
     "ShadingObject": {
       "additionalProperties": false,
       "properties": {
@@ -7115,21 +7136,6 @@
           "title": "Solar Loop Piping HLC",
           "type": "number"
         },
-        "thermostat_position": {
-          "anyOf": [
-            {
-              "maximum": 1,
-              "minimum": 0,
-              "type": "number"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Vertical position of the thermostat within the tank, as a fraction of the tank height (0 = bottom, 1 = top). Dimensionless. Required for StorageTank but not for SmartHotWaterTank.",
-          "title": "Thermostat Position"
-        },
         "tilt": {
           "description": "Tilt angle (inclination) of the solar thermal panel from horizontal, measured upwards facing, 0 to 90, in degrees. 0=horizontal surface, 90=vertical surface. Needed to calculate solar irradiation at the panel surface.",
           "maximum": 90,
@@ -7471,7 +7477,7 @@
             }
           ],
           "default": null,
-          "description": "Upper operating limit for temperature (unit: deg C)",
+          "description": "Upper operating limit for flow temperature (unit: \u00b0C). Required for a wet distribution system whose heat source is a heat pump; not used otherwise.",
           "title": "Temp Flow Limit Upper"
         }
       },

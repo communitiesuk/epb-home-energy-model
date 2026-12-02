@@ -1,6 +1,6 @@
 {
     "metadata": {
-        "hem_core_version": "1.0.0a7"
+        "hem_core_version": "1.0.0a10"
     },
     "temp_internal_air_static_calcs": 20.0,
     "SimulationTime": {
@@ -458,7 +458,7 @@
                     "temp_flow_limit_upper": 65,
                     "Controlmin": "setpoint_temp_min",
                     "Controlmax": "setpoint_temp_max",
-                    "heater_position": 0.9,
+                    "heater_position": 0.1,
                     "thermostat_position": 0.3
                 }
             }
