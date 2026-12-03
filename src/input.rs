@@ -10012,9 +10012,9 @@ mod tests {
 
     /// Return input data for tank HeatSource entries holding immersion heaters.
     fn immersion_heater_sources(positions: &[(&str, f64, f64)]) -> JsonValue {
-        JsonValue::Object(Map::from(
+        JsonValue::Object(
             positions
-                .into_iter()
+                .iter()
                 .map(|(name, heater_position, thermostat_position)| {
                     (
                         name.to_string(),
@@ -10030,7 +10030,7 @@ mod tests {
                     )
                 })
                 .collect(),
-        ))
+        )
     }
 
     /// Return input data for a tank HeatSource holding a solar thermal system.
