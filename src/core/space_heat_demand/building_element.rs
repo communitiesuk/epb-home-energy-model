@@ -4914,6 +4914,7 @@ mod tests {
                     Default::default(),
                     Default::default(),
                     simulation_time_for_ground.step,
+                    None,
                 )
                 .into(),
             ),
@@ -5435,6 +5436,7 @@ mod tests {
                 None,
                 None,
                 1.0,
+                None,
             )
             .into(),
         )

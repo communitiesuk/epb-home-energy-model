@@ -689,6 +689,7 @@ mod tests {
                 None,
                 None,
                 simulation_time.step,
+                None,
             )
             .into(),
         )

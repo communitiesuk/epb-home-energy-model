@@ -208,6 +208,18 @@ impl ElectricBattery {
         self.max_capacity
     }
 
+    /// Return the stored energy that can currently be discharged, in kWh.
+    ///
+    /// Cold makes the bottom share of capacity inaccessible to discharge (see
+    /// energy_stored_inaccessible), so only the energy stored above that floor can be
+    /// delivered at the current temperature.
+    pub(crate) fn get_energy_stored_accessible(&self, timestep: Timestep) -> f64 {
+        0.0f64.max(
+            self.current_energy_stored.load(Ordering::SeqCst)
+                - self.energy_stored_inaccessible(timestep),
+        )
+    }
+
     /// Arguments:
     /// energy_flow -- the supply (-ve) or demand (+ve) to/on the electric battery (kWh)
     /// charging_from_grid        -- Charging from charging_from_grid, not PV.
@@ -352,6 +364,16 @@ impl ElectricBattery {
 
             -energy_accepted_by_battery * discharge_efficiency
         }
+    }
+
+    /// Return the stored energy that cannot currently be discharged because of temperature.
+    ///
+    /// Cold reduces a battery's discharge capacity: its internal resistance rises, so its
+    /// voltage reaches the cut-off while energy is still stored. That energy is not lost; it
+    /// can be discharged once the battery warms. It is modelled as the bottom
+    /// (1 - temperature factor) share of the battery's capacity. Charging is not limited.
+    fn energy_stored_inaccessible(&self, timestep: Timestep) -> f64 {
+        (1.0 - self.limit_capacity_due_to_temp(timestep)) * self.max_capacity
     }
 
     fn limit_capacity_due_to_temp(&self, simtime: Timestep) -> f64 {

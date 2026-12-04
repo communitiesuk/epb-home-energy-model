@@ -1060,6 +1060,7 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 three_len_simulation_time.step,
+                None,
             )
             .into(),
         );
@@ -1308,6 +1309,7 @@ mod tests {
                     Default::default(),
                     Default::default(),
                     three_len_simulation_time.step,
+                    None,
                 )
                 .into(),
             ),

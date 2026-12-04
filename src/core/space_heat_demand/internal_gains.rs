@@ -255,12 +255,12 @@ impl EventApplianceGains {
             simulation_timestep: simulation_time.step_in_hours(),
         };
 
-        Self::process_events(&gains, simulation_time.current_iteration())?;
+        Self::process_events(&gains)?;
 
         Ok(gains)
     }
 
-    fn process_events(&self, simtime: Timestep) -> anyhow::Result<()> {
+    fn process_events(&self) -> anyhow::Result<()> {
         // adds demand from events  to the total annual demand. If there is loadshifting the demand
         // of the event may occur in the future rather than at the time specified
         for event in self.usage_events.read().iter() {
@@ -277,7 +277,6 @@ impl EventApplianceGains {
                         t_idx,
                         power / WATTS_PER_KILOWATT as f64 * self.simulation_timestep,
                         &self.energy_supply_name,
-                        simtime,
                     )
                 }
             }

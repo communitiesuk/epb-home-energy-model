@@ -3612,7 +3612,16 @@ mod tests {
     }
 
     fn create_setpoint_time_control(schedule: Vec<Option<f64>>) -> Arc<SetpointTimeControl> {
-        SetpointTimeControl::new(schedule, 0, 1., Default::default(), Default::default(), 1.).into()
+        SetpointTimeControl::new(
+            schedule,
+            0,
+            1.,
+            Default::default(),
+            Default::default(),
+            1.,
+            None,
+        )
+        .into()
     }
 
     fn get_service_names_from_results(heat_battery: Arc<RwLock<HeatBatteryPcm>>) -> Vec<ArcStr> {

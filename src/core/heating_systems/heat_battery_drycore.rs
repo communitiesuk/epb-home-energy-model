@@ -2314,19 +2314,37 @@ mod tests {
             None,
             None,
             0.,
+            None,
         )
         .into()
     }
 
     #[fixture]
     fn mock_control_dhw_off() -> Arc<SetpointTimeControl> {
-        SetpointTimeControl::new(vec![None, None, None, None, None], 0, 1.0, None, None, 0.).into()
+        SetpointTimeControl::new(
+            vec![None, None, None, None, None],
+            0,
+            1.0,
+            None,
+            None,
+            0.,
+            None,
+        )
+        .into()
     }
 
     #[fixture]
     fn mock_control_space() -> Arc<SetpointTimeControl> {
-        SetpointTimeControl::new(vec![Some(21.), Some(21.), Some(21.)], 0, 1., None, None, 1.)
-            .into()
+        SetpointTimeControl::new(
+            vec![Some(21.), Some(21.), Some(21.)],
+            0,
+            1.,
+            None,
+            None,
+            1.,
+            None,
+        )
+        .into()
     }
 
     #[fixture]
@@ -2338,6 +2356,7 @@ mod tests {
             None,
             None,
             simulation_time.step,
+            None,
         )
         .into()
     }
@@ -2365,6 +2384,7 @@ mod tests {
             None,
             None,
             simulation_time.step,
+            None,
         ));
         let control_max: Arc<SetpointTimeControl> = Arc::new(SetpointTimeControl::new(
             vec![Some(65.), Some(66.), Some(66.), Some(66.), Some(66.)],
@@ -2373,6 +2393,7 @@ mod tests {
             None,
             None,
             simulation_time.step,
+            None,
         ));
         let service = HeatBatteryDryCore::create_service_hot_water_regular(
             heat_battery.clone(),
@@ -2446,6 +2467,7 @@ mod tests {
             None,
             None,
             simulation_time.step,
+            None,
         ));
         let control_max = Arc::new(SetpointTimeControl::new(
             vec![Some(65.), Some(66.), Some(66.), Some(66.), Some(66.)],
@@ -2454,6 +2476,7 @@ mod tests {
             None,
             None,
             simulation_time.step,
+            None,
         ));
         let service = HeatBatteryDryCore::create_service_hot_water_regular(
             heat_battery_without_instant_backup,
@@ -2494,6 +2517,7 @@ mod tests {
             None,
             None,
             simulation_time.step,
+            None,
         ));
         let service = HeatBatteryDryCore::create_service_hot_water_regular(
             heat_battery,
@@ -2890,7 +2914,8 @@ mod tests {
         heat_battery: Arc<HeatBatteryDryCore>,
         simulation_time: SimulationTime,
     ) {
-        let control = SetpointTimeControl::new(vec![Some(21.); 5], 0, 1.0, None, None, 1.0).into();
+        let control =
+            SetpointTimeControl::new(vec![Some(21.); 5], 0, 1.0, None, None, 1.0, None).into();
         let service = HeatBatteryDryCore::create_service_space_heating(
             heat_battery.clone(),
             "space_service",
@@ -3210,7 +3235,7 @@ mod tests {
         )
         .unwrap();
 
-        let ctrl_off = SetpointTimeControl::new(vec![None; 24], 0, 1.0, None, None, 1.0);
+        let ctrl_off = SetpointTimeControl::new(vec![None; 24], 0, 1.0, None, None, 1.0, None);
 
         let service = HeatBatteryDryCore::create_service_space_heating(
             heat_battery.clone(),

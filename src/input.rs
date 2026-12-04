@@ -1880,6 +1880,7 @@ pub(crate) enum ControlDetails {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize_enum_str, PartialEq, Serialize_enum_str)]
+#[cfg_attr(test, derive(Eq, Hash))]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum SetpointChangeDirection {
     Rising,
@@ -2040,9 +2041,9 @@ fn validate_length_minimum<const T: usize>(
         })
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize_enum_str, PartialEq, Serialize_enum_str)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[serde(deny_unknown_fields, rename_all = "UPPERCASE")]
+#[serde(rename_all = "UPPERCASE")]
 pub(crate) enum ControlCombinationOperation {
     And,
     Or,

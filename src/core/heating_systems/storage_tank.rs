@@ -766,7 +766,7 @@ impl StorageTank {
 
             stack.push(current);
         }
-        
+
         let mut temp_s7_n = temp_s6_n.to_vec();
         let mut q_h_sto_end = Vec::with_capacity(n);
         let rho_cp = self.rho * self.cp;
@@ -4425,6 +4425,7 @@ mod tests {
                 None,
                 None,
                 1.,
+                None,
             )
             .into(),
         )
@@ -4572,6 +4573,7 @@ mod tests {
             None,
             None,
             simulation_time_for_solar_thermal.step,
+            None,
         );
 
         let solar_thermal = Arc::new(Mutex::new(SolarThermalSystem::new(
@@ -5770,6 +5772,7 @@ mod tests {
             None,
             None,
             1.0,
+            None,
         )));
         storage_tank1.q_ls_n_prev_heat_source = Arc::new(RwLock::new(vec![0.0, 0.1, 0.2, 0.3]));
         assert_eq!(
@@ -5997,7 +6000,11 @@ mod tests {
             simulation_time_for_storage_tank.iter().current_iteration(),
         );
 
-        assert_relative_eq!(storage_tank1.test_energy_demand(), 5.9141614814815, max_relative = 1e-10);
+        assert_relative_eq!(
+            storage_tank1.test_energy_demand(),
+            5.9141614814815,
+            max_relative = 1e-10
+        );
     }
 
     #[rstest]
@@ -6536,6 +6543,7 @@ mod tests {
             None,
             None,
             1.0,
+            None,
         ));
         let control_max = Arc::new(SetpointTimeControl::new(
             vec![Some(60.), Some(60.), Some(60.), Some(60.)],
@@ -6544,6 +6552,7 @@ mod tests {
             None,
             None,
             1.0,
+            None,
         ));
 
         let control = Some(CompositeRangeTimeControl::MinMax {
@@ -6563,6 +6572,7 @@ mod tests {
             None,
             None,
             1.0,
+            None,
         );
         let control_max = SetpointTimeControl::new(
             vec![Some(60.), Some(60.), Some(60.), Some(60.)],
@@ -6571,6 +6581,7 @@ mod tests {
             None,
             None,
             1.0,
+            None,
         );
 
         let control_min =
@@ -6827,8 +6838,16 @@ mod tests {
         mixed_schedule[10] = None;
         mixed_schedule[14] = None;
         let control_max_mixed = ControlMaxDiverter::SetpointTime(
-            SetpointTimeControl::new(mixed_schedule, 212, 1., None, None, simulation_time.step)
-                .into(),
+            SetpointTimeControl::new(
+                mixed_schedule,
+                212,
+                1.,
+                None,
+                None,
+                simulation_time.step,
+                None,
+            )
+            .into(),
         );
         let solthermal_mixed = solar_thermal;
         solthermal_mixed.lock().control_max = Some(control_max_mixed);
@@ -7039,6 +7058,7 @@ mod tests {
             None,
             None,
             1.,
+            None,
         )
         .into();
 
@@ -7736,6 +7756,7 @@ mod tests {
                 None,
                 None,
                 0.,
+                None,
             )));
 
         let expected = TemperatureCalculation {
@@ -7792,6 +7813,7 @@ mod tests {
                 None,
                 None,
                 0.,
+                None,
             )
             .into(),
         );
@@ -7834,7 +7856,7 @@ mod tests {
     ) {
         let simtime = timestep_for_smart_hot_water_tank;
         // Diverter control returning no setpoint - leaves the maximum unset
-        let control_max = SetpointTimeControl::new(vec![], 0, 1., None, None, simtime.step);
+        let control_max = SetpointTimeControl::new(vec![], 0, 1., None, None, simtime.step, None);
         let heat_source_name = "imheater";
         let positioned_heat_source =
             smart_hot_water_tank.storage_tank.heat_source_data[heat_source_name].clone();
@@ -7871,7 +7893,8 @@ mod tests {
         // 20 kWh available at the heater layer of a cold tank with a 0.7 target:
         // the target is reachable, so the realised state of charge meets it.
         let control_max = SetpointOrCombinationControl::SetpointTime(
-            SetpointTimeControl::new(vec![Some(0.7); 8], 0, 1., None, None, simtime.step).into(),
+            SetpointTimeControl::new(vec![Some(0.7); 8], 0, 1., None, None, simtime.step, None)
+                .into(),
         );
         let heat_source_name = "imheater";
         let positioned_heat_source =
@@ -8006,6 +8029,7 @@ mod tests {
             None,
             None,
             1.0,
+            None,
         ));
 
         let tank_with_none_setpoint = create_smart_hot_water_tank(
@@ -8096,6 +8120,7 @@ mod tests {
             None,
             None,
             1.,
+            None,
         )
         .into();
 

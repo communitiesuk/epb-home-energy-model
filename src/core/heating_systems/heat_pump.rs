@@ -7284,15 +7284,32 @@ mod tests {
     }
 
     fn create_setpoint_time_control(schedule: Vec<Option<f64>>) -> Arc<SetpointTimeControl> {
-        SetpointTimeControl::new(schedule, 0, 1., Default::default(), Default::default(), 1.).into()
+        SetpointTimeControl::new(
+            schedule,
+            0,
+            1.,
+            Default::default(),
+            Default::default(),
+            1.,
+            None,
+        )
+        .into()
     }
 
     fn create_setpoint_time_control_setpoint_or_combination(
         schedule: Vec<Option<f64>>,
     ) -> SetpointOrCombinationControl {
         SetpointOrCombinationControl::SetpointTime(
-            SetpointTimeControl::new(schedule, 0, 1., Default::default(), Default::default(), 1.)
-                .into(),
+            SetpointTimeControl::new(
+                schedule,
+                0,
+                1.,
+                Default::default(),
+                Default::default(),
+                1.,
+                None,
+            )
+            .into(),
         )
     }
 
@@ -8442,6 +8459,7 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 simulation_time_for_heat_pump.step,
+                None,
             )
             .into(),
         );
@@ -8544,6 +8562,7 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 simulation_time_for_heat_pump.step,
+                None,
             )
             .into(),
         );
@@ -8699,6 +8718,7 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 simulation_time_for_heat_pump.step,
+                None,
             )
             .into(),
         );
@@ -8777,6 +8797,7 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 simulation_time_for_heat_pump.step,
+                None,
             )
             .into(),
         );
@@ -9732,6 +9753,7 @@ mod tests {
             Default::default(),
             Default::default(),
             1.0,
+            None,
         );
         let boiler_service_space = Arc::new(Mutex::new(Boiler::create_service_space_heating(
             boiler.clone(),
@@ -10225,6 +10247,7 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 1.0,
+                None,
             )
             .into(),
         );
@@ -10948,6 +10971,7 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 1.0,
+                None,
             )
             .into(),
         );
@@ -12722,7 +12746,7 @@ mod tests {
             create_heat_pump_hw_only_with_defaults(None, None, None, simulation_time_for_heat_pump);
         // rough equivalent to an on-off control that is always off, which is not legal under typing defined in upstream Python so not legal here
         let control_min = ControlSetPoint::SetpointTime(
-            SetpointTimeControl::new(vec![None, None, None], 0, 1.0, None, None, 1.0).into(),
+            SetpointTimeControl::new(vec![None, None, None], 0, 1.0, None, None, 1.0, None).into(),
         );
         let control_max = control_min.clone();
         heat_pump.control = RangeTimeControl::new(
@@ -12765,6 +12789,7 @@ mod tests {
             None,
             None,
             1.0,
+            None,
         )));
         let control_max = control_min.clone();
         heat_pump.control = RangeTimeControl::new(

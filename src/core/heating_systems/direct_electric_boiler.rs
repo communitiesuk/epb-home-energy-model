@@ -553,8 +553,15 @@ mod tests {
         simulation_time: SimulationTime,
     ) {
         let service_name = "BoilerServiceSpace";
-        let control =
-            SetpointTimeControl::new(vec![None, None], 0, 1., None, None, simulation_time.step);
+        let control = SetpointTimeControl::new(
+            vec![None, None],
+            0,
+            1.,
+            None,
+            None,
+            simulation_time.step,
+            None,
+        );
 
         let boiler_service_result = DirectElectricBoiler::create_service_space_heating(
             Arc::new(RwLock::new(boiler)),

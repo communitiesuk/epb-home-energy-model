@@ -4490,7 +4490,8 @@ mod tests {
         .unwrap();
         let energy_supplies =
             IndexMap::from([("mains elec".into(), Arc::new(RwLock::new(energy_supply)))]);
-        let control1 = SetpointTime(SetpointTimeControl::new(vec![], 0, 1., None, None, 1.).into());
+        let control1 =
+            SetpointTime(SetpointTimeControl::new(vec![], 0, 1., None, None, 1., None).into());
         let control2 = OnOffTime(OnOffTimeControl::new(vec![], 0, 1.).into());
         let controls: Controls = Controls::new(
             vec![],
@@ -5436,6 +5437,7 @@ mod tests {
             SetpointBoundsInput::MinOnly { setpoint_min: 16.0 }.into(),
             None,
             1.,
+            None,
         )
     }
 
@@ -6767,6 +6769,7 @@ mod tests {
                 None,
                 None,
                 timestep,
+                None,
             )
             .into();
 
@@ -6811,6 +6814,7 @@ mod tests {
                 None,
                 None,
                 timestep,
+                None,
             )
             .into();
             let infiltration_ventilation_with_patched_smart_air_brick_no_setpoint =
@@ -6851,6 +6855,7 @@ mod tests {
                 None,
                 None,
                 timestep,
+                None,
             )
             .into();
             let infiltration_ventilation_with_patched_smart_air_brick_vents_closed =

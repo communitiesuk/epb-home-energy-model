@@ -3278,6 +3278,7 @@ mod tests {
                     Default::default(),
                     Default::default(),
                     1.0,
+                    None,
                 )
                 .into(),
             )
@@ -3665,6 +3666,7 @@ mod tests {
                         Default::default(),
                         Default::default(),
                         1.0,
+                        None,
                     )
                     .into(),
                 ),

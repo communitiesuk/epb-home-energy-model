@@ -245,6 +245,7 @@ fn single_control_from_details(
             advanced_start,
             setpoint_bounds,
             schedule,
+            anticipate_setpoint_change,
             ..
         } => Control::SetpointTime(
             SetpointTimeControl::new(
@@ -254,6 +255,7 @@ fn single_control_from_details(
                 *setpoint_bounds,
                 advanced_start.unwrap_or(0.).into(),
                 simulation_time_iterator.step_in_hours(),
+                *anticipate_setpoint_change,
             )
             .into(),
         ),

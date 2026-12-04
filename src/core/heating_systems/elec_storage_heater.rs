@@ -566,7 +566,16 @@ mod tests {
         let mut schedule = vec![Some(21.), Some(21.), None, Some(21.)];
         schedule.extend(vec![None; 20]);
 
-        SetpointTimeControl::new(schedule, 0, 1., Default::default(), Default::default(), 1.).into()
+        SetpointTimeControl::new(
+            schedule,
+            0,
+            1.,
+            Default::default(),
+            Default::default(),
+            1.,
+            None,
+        )
+        .into()
     }
 
     fn create_elec_storage_heater(
