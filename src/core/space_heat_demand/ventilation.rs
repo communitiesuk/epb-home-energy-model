@@ -3802,6 +3802,8 @@ impl VentilationDetailedResult {
             self.qm_out_through_vents.to_string(),
             self.qm_in_through_leaks.to_string(),
             self.qm_out_through_leaks.to_string(),
+            self.qm_in_through_stopped_fans.to_string(),
+            self.qm_out_through_stopped_fans.to_string(),
             self.qm_in_through_comb.to_string(),
             self.qm_out_through_comb.to_string(),
             self.qm_in_through_passive_hybrid_ducts.to_string(),
@@ -6295,8 +6297,8 @@ mod tests {
 
             // Check detailed results
             assert_eq!(results.read().len(), 2);
-            assert_eq!(results.read()[0].as_string_values().len(), 23);
-            assert_eq!(results.read()[1].as_string_values().len(), 23);
+            assert_eq!(results.read()[0].as_string_values().len(), 25);
+            assert_eq!(results.read()[1].as_string_values().len(), 25);
             assert_eq!(results.read()[0], expected_result1);
             assert_eq!(results.read()[1], expected_result2);
         }
@@ -6866,15 +6868,16 @@ mod tests {
                     Some(control),
                     Some(false),
                 );
-            let expected = 1.
-                / (1.
-                    - infiltration_ventilation_with_patched_smart_air_brick_vents_closed
-                        .infiltration_reduction_lower);
+
+            // Closing the vents reduces whole-dwelling leakage by 0.139, so opening
+            // them from the tested-closed state increases it by 0.139 / 0.861 =
+            // 0.16144. Lower facade fraction = 0.5 * 85.0 / 110.0 = 0.38636, and
+            // at t=0 (fully open): adjustment = 1.0 + 0.16144 / 0.38636
+            let expected = 1.41784518685523;
             let adjustment = infiltration_ventilation_with_patched_smart_air_brick_vents_closed
                 .calculate_lower_facade_infiltration_adjustment(
                     simulation_time_iterator.current_iteration(),
                 );
-            println!("adjustment: {}, expected: {}", adjustment, expected);
             assert_relative_eq!(adjustment, expected, epsilon = 1e-6);
         }
     }
