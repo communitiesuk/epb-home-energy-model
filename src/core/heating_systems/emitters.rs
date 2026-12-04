@@ -432,8 +432,11 @@ impl Emitters {
 
         // Final initialisation checks:
 
-        // Ensure total UFH area does not exceed zone area
-        if total_emitter_floor_area > floor_area {
+        // Ensure total UFH area does not exceed zone area, allowing for rounding error in the
+        // sum, so that UFH emitters covering exactly the zone floor area are accepted
+        if total_emitter_floor_area > floor_area
+            && !relative_eq!(total_emitter_floor_area, floor_area, epsilon = 1e-10)
+        {
             bail!(
                 "Total UFH area {total_emitter_floor_area} is bigger than Zone area {floor_area})"
             );
@@ -992,7 +995,7 @@ impl Emitters {
             .expect("Expected at least one output value");
 
         let mut actual_output = power_req_from_fan_coil.min(fancoil_max_output);
-        let fraction_timestep_running = if fancoil_min_output == 0. {
+        let fraction_timestep_running = if relative_eq!(fancoil_min_output, 0., epsilon = 1e-10) {
             1.
         } else {
             1f64.min(actual_output / fancoil_min_output)
@@ -1043,14 +1046,14 @@ impl Emitters {
         &self,
         energy_demand_heating_period: f64,
         time_heating_start: f64,
-        timestep: f64,
+        timestep_length: f64,
         temp_rm_prev: f64,
         temp_emitter_heating_start: f64,
         temp_emitter_req: f64,
         temp_emitter_max: f64,
         temp_return: f64,
         temp_flow_target: f64,
-        simulation_time: Timestep,
+        timestep: Timestep,
     ) -> anyhow::Result<(f64, bool, Option<BufferTankEmittersDataWithResult>)> {
         // When there is some demand, calculate max. emitter temperature
         // achievable and emitter temperature required, and base calculation
@@ -1093,14 +1096,14 @@ impl Emitters {
                 // required from heat source will depend on maximum warm-up rate,
                 // which depends on the maximum energy output from the heat source
                 let emitters_data_for_buffer_tank = self.with_buffer_tank.then(|| {
-                    let power_req_from_buffer_tank = if (timestep - time_heating_start) < 0.0
-                        || relative_eq!(timestep, time_heating_start, max_relative = 1e-9)
+                    let power_req_from_buffer_tank = if (timestep_length - time_heating_start) < 0.0
+                        || relative_eq!(timestep_length, time_heating_start, max_relative = 1e-9)
                     {
                         // If there is no time remaining in the timestep, then there
                         // is no power requirement (and we need to avoid div-by-zero)
                         0.0
                     } else {
-                        energy_req_from_buffer_tank / (timestep - time_heating_start)
+                        energy_req_from_buffer_tank / (timestep_length - time_heating_start)
                     };
 
                     BufferTankEmittersData {
@@ -1121,7 +1124,7 @@ impl Emitters {
                     temp_return,
                     Some(time_heating_start),
                     emitters_data_for_buffer_tank,
-                    simulation_time,
+                    timestep,
                 )?
             } else {
                 (Default::default(), None)
@@ -1133,11 +1136,11 @@ impl Emitters {
             } else {
                 // Radiators and/or UFH
                 // Calculate time to reach max. emitter temp at max heat source output
-                let power_output_max_min = energy_provided_by_heat_source_max_min / timestep;
+                let power_output_max_min = energy_provided_by_heat_source_max_min / timestep_length;
 
                 let (temp_emitter, time_temp_emitter_max_reached) = self.temp_emitter(
                     time_heating_start,
-                    timestep,
+                    timestep_length,
                     temp_emitter_heating_start,
                     temp_rm_prev,
                     power_output_max_min,
@@ -1146,7 +1149,7 @@ impl Emitters {
 
                 let (time_in_warmup_cooldown_phase, temp_emitter_max_reached) =
                     match time_temp_emitter_max_reached {
-                        None => (timestep - time_heating_start, false),
+                        None => (timestep_length - time_heating_start, false),
                         Some(time) => (time - time_heating_start, true),
                     };
 
@@ -1158,7 +1161,7 @@ impl Emitters {
                 // emitter temp (based on emitter output at constant emitter temp)
                 let energy_req_from_heat_source_after_temp_emitter_max_reached = self
                     .power_output_emitter(temp_emitter, temp_rm_prev)
-                    * (timestep - time_heating_start - time_in_warmup_cooldown_phase);
+                    * (timestep_length - time_heating_start - time_in_warmup_cooldown_phase);
 
                 // Total energy input req from heat source is therefore sum of energy
                 // output required before and after max emitter temp reached
@@ -1166,8 +1169,17 @@ impl Emitters {
                     energy_req_from_heat_source_before_temp_emitter_max_reached
                         + energy_req_from_heat_source_after_temp_emitter_max_reached;
 
-                let temp_emitter_max_is_final_temp =
-                    temp_emitter_max_reached && temp_emitter_req > temp_emitter_max;
+                // The emitters are held at their maximum temperature for the rest of the
+                // timestep if they reach it and the required temperature is at or above
+                // it. They may reach it from below while warming, or from above while
+                // cooling if the maximum has fallen since the previous timestep. If the
+                // required temperature is below the maximum, the final emitter
+                // temperature is instead calculated by solving the emitter heat balance.
+                // The required and maximum temperatures can be computed equal by
+                // different routes, so equality is tested within a tolerance.
+                let temp_emitter_max_is_final_temp = temp_emitter_max_reached
+                    && (temp_emitter_req > temp_emitter_max
+                        || relative_eq!(temp_emitter_req, temp_emitter_max, epsilon = 1e-10));
 
                 (
                     energy_req_from_heat_source_max,
@@ -3664,6 +3676,36 @@ mod tests {
         }
     }
 
+    #[rstest]
+    /// Test that a required emitter temperature equal to the maximum counts as reaching it,
+    /// so the emitters finish the timestep at their maximum temperature.
+    fn test_energy_required_from_heat_source_temp_emitter_req_equal_to_max(
+        mut simulation_time_iterator: SimulationTimeIterator,
+        emitters: Emitters,
+    ) {
+        let (energy_req, temp_emitter_max_is_final_temp, _) = emitters
+            .energy_required_from_heat_source(
+                5.0,
+                0.,
+                1.0,
+                10.0,
+                emitters.temp_emitter_prev.load(Ordering::SeqCst),
+                25.0,
+                25.0,
+                30.,
+                30.,
+                simulation_time_iterator.next().unwrap(),
+            )
+            .unwrap();
+
+        assert!(temp_emitter_max_is_final_temp);
+
+        // The 2.5 kWh heat source lifts the emitters to 25 °C within the hour and then holds them
+        // there, so the energy required is capped below the 5 kWh demand, at the same value
+        // test_energy_required_from_heat_source reaches once its emitters hit the maximum
+        assert_relative_eq!(energy_req, 2.4627899136391274, max_relative = 1e-8);
+    }
+
     #[fixture]
     fn emitters_with_buffer_tank(
         heat_source: SpaceHeatingService,
@@ -4770,5 +4812,56 @@ mod tests {
         );
 
         assert_eq!(system.total_emitter_floor_area(), 2.5);
+    }
+
+    #[rstest]
+    /// Test that UFH emitters whose areas add up to exactly the zone floor area are
+    /// accepted, even where rounding error leaves their summed area marginally above it
+    fn test_total_emitter_floor_area_ufh_covering_zone_floor(
+        heat_source: SpaceHeatingService,
+        zone: Arc<dyn SimpleZone>,
+        external_conditions: ExternalConditions,
+        ecodesign_controller: EcoDesignController,
+        energy_supply_conn: EnergySupplyConnection,
+        simulation_time_iterator: SimulationTimeIterator,
+    ) {
+        // 21.6 * 3 + 15.2 = 80, the zone floor area, but summing these floats in order gives
+        // 80.00000000000001
+        let emitters: [WetEmitterInput; 4] =
+            [21.6, 21.6, 21.6, 15.2].map(|emitter_floor_area| WetEmitterInput::Ufh {
+                equivalent_specific_thermal_mass: 0.,
+                system_performance_factor: 1.,
+                emitter_floor_area,
+                frac_convective: 0.4,
+            });
+
+        let emitter = Emitters::new(
+            None,
+            &emitters,
+            &[],
+            10.0,
+            true,
+            Some(3.),
+            Some(3.),
+            Some(6.),
+            None,
+            Arc::new(RwLock::new(heat_source)),
+            zone,
+            external_conditions.into(),
+            ecodesign_controller,
+            55.0,
+            20.,
+            simulation_time_iterator.total_steps(),
+            Some(Arc::new(energy_supply_conn)),
+            None,
+            None,
+        )
+        .unwrap();
+
+        assert_relative_eq!(
+            emitter.total_emitter_floor_area(),
+            80.0,
+            max_relative = 1e-7
+        );
     }
 }
