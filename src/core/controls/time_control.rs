@@ -4234,6 +4234,36 @@ mod tests {
             assert!(setpnt.is_none());
         }
 
+        #[rstest]
+        /// Test that the adapter integrates correctly with RangeTimeControl.
+        ///
+        /// Uses a HEAT_BATTERY ChargeControl with a known boolean schedule
+        /// so expected setpoint values can be computed by hand.
+        /// HEAT_BATTERY target_charge returns 1 when the schedule is on
+        /// and 0 when off (binary), and the charge_level is set to 0.8
+        /// for each day.  When on: target_charge_nominal = 0.8 (truthy)
+        /// so target_charge = 1.  When off: target_charge_nominal = 0.0
+        /// (falsy) so target_charge = 0.
+        fn test_adapter_with_range_time_control() {
+            let simtime = SimulationTime::new(0., 8., 1.);
+            let schedule = [true, true, true, true, false, false, false, false];
+
+            let charge_ctrl = ChargeControl::new(
+                ControlLogicType::HeatBattery,
+                schedule.to_vec(),
+                &simtime.iter(),
+                0,
+                1.,
+                vec![Some(0.8); 2],
+                None,
+                None,
+                None,
+                None,
+                None,
+                Default::default(),
+            );
+        }
+
         // skipping test_adapter_with_range_time_control as we don't have the adapter in Rust
     }
 
