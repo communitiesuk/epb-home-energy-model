@@ -4257,14 +4257,44 @@ mod tests {
                 vec![Some(0.8); 2],
                 None,
                 None,
-                None,
+                Some(Arc::new(|_, _| 16.0)),
                 None,
                 None,
                 Default::default(),
-            );
-        }
+            )
+            .unwrap();
 
-        // skipping test_adapter_with_range_time_control as we don't have the adapter in Rust
+            let adapter = ChargeControlSetPointAdapter::new(charge_ctrl);
+
+            // Use the adapter as the upper bound, with a fixed lower bound of 0.0
+            let range_ctrl = RangeTimeControl::new(
+                [0.0; 8].map(Some).to_vec(),
+                ControlSetPoint::Charge(adapter),
+                simtime.step,
+                0,
+                1.,
+                None,
+            )
+            .unwrap();
+
+            let expected_upper = [
+                Some(1.0),
+                Some(1.0),
+                Some(1.0),
+                Some(1.0),
+                None,
+                None,
+                None,
+                None,
+            ];
+            let expected_lower = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0].map(Some);
+
+            for (t_idx, t_it) in simtime.iter().enumerate() {
+                let (lower, upper) = range_ctrl.setpnt(t_it);
+                assert_eq!(lower, expected_lower[t_idx]);
+                assert_eq!(upper, expected_upper[t_idx]);
+            }
+        }
     }
 
     mod test_combination_time_control {
