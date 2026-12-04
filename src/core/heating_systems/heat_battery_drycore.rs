@@ -2079,6 +2079,7 @@ mod tests {
     use crate::core::external_conditions::{DaylightSavingsConfig, ExternalConditions};
     use crate::core::simulation_time::SimulationTime;
     use crate::core::water_heat_demand::misc::WaterEventResultType;
+    use crate::corpus::external_air_temp_with_offset_fn;
     use crate::input::{ExternalSensor, ExternalSensorCorrelation, FuelType};
     use approx::assert_relative_eq;
     use rstest::*;
@@ -2154,7 +2155,7 @@ mod tests {
             vec![Some(1.0), Some(1.8)],
             Some(22.),
             None,
-            external_conditions.into(),
+            external_air_temp_with_offset_fn(external_conditions).into(),
             external_sensor.into(),
             None,
             Default::default(),
@@ -2179,7 +2180,7 @@ mod tests {
             vec![Some(0.0), Some(0.0)],
             Some(22.),
             None,
-            external_conditions.into(),
+            external_air_temp_with_offset_fn(external_conditions).into(),
             external_sensor.into(),
             None,
             Default::default(),

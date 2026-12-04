@@ -424,6 +424,7 @@ mod tests {
     use super::*;
     use crate::core::external_conditions::{DaylightSavingsConfig, ExternalConditions};
     use crate::core::simulation_time::{SimulationTime, SimulationTimeIterator, Timestep};
+    use crate::corpus::external_air_temp_with_offset_fn;
     use crate::{
         core::{
             controls::time_control::{ChargeControl, SetpointTimeControl},
@@ -552,7 +553,7 @@ mod tests {
             [1.0, 0.8].into_iter().map(Into::into).collect(),
             Some(22.),
             None,
-            Some(external_conditions),
+            Some(external_air_temp_with_offset_fn(external_conditions)),
             Some(external_sensor),
             None,
             Default::default(),
@@ -955,7 +956,9 @@ mod tests {
             [1.0, 0.8].into_iter().map(Into::into).collect(),
             Some(22.),
             None,
-            Some(external_conditions.clone()),
+            Some(external_air_temp_with_offset_fn(
+                external_conditions.clone(),
+            )),
             Some(external_sensor),
             None,
             Default::default(),
@@ -1000,7 +1003,9 @@ mod tests {
             [1.0, 0.8].into_iter().map(Into::into).collect(),
             Some(22.),
             None,
-            Some(external_conditions.clone()),
+            Some(external_air_temp_with_offset_fn(
+                external_conditions.clone(),
+            )),
             Some(external_sensor),
             None,
             Default::default(),
@@ -1045,7 +1050,9 @@ mod tests {
             [1.0, 0.8].into_iter().map(Into::into).collect(),
             Some(22.),
             None,
-            Some(external_conditions.clone()),
+            Some(external_air_temp_with_offset_fn(
+                external_conditions.clone(),
+            )),
             Some(external_sensor),
             None,
             Default::default(),
@@ -1090,7 +1097,9 @@ mod tests {
             [1.0, 0.8].into_iter().map(Into::into).collect(),
             Some(22.),
             None,
-            Some(external_conditions.clone()),
+            Some(external_air_temp_with_offset_fn(
+                external_conditions.clone(),
+            )),
             Some(external_sensor),
             None,
             Default::default(),
@@ -1139,7 +1148,9 @@ mod tests {
             [1.0, 0.8].into_iter().map(Into::into).collect(),
             Some(22.),
             None,
-            Some(external_conditions.clone()),
+            Some(external_air_temp_with_offset_fn(
+                external_conditions.clone(),
+            )),
             Some(external_sensor),
             None,
             Default::default(),
@@ -1292,7 +1303,9 @@ mod tests {
             [0.5, 0.5].into_iter().map(Into::into).collect(),
             Some(22.),
             None,
-            Some(external_conditions.clone()),
+            Some(external_air_temp_with_offset_fn(
+                external_conditions.clone(),
+            )),
             Some(external_sensor),
             None,
             Default::default(),

@@ -323,7 +323,9 @@ fn single_control_from_details(
                     charge_level_vec,
                     *temp_charge_cut,
                     temp_charge_cut_delta,
-                    Some(external_conditions.clone()),
+                    Some(external_air_temp_with_offset_fn(
+                        external_conditions.clone(),
+                    )),
                     external_sensor.clone(),
                     Some(*charge_calc_time),
                     obscure_error_reporter.clone(),
@@ -608,7 +610,7 @@ fn single_control_from_details(
                 charge_level,
                 *temp_charge_cut,
                 temp_charge_cut_delta,
-                external_conditions.clone().into(),
+                external_air_temp_with_offset_fn(external_conditions.clone()).into(),
                 external_sensor.clone(),
                 Some(*charge_calc_time),
                 obscure_error_reporter.clone(),
@@ -4336,6 +4338,14 @@ pub(crate) type TempInternalAirFn = Arc<dyn Fn() -> f64 + Send + Sync>;
 fn shareable_fn(num: &Arc<AtomicF64>) -> TempInternalAirFn {
     let clone = num.clone();
     Arc::from(move || clone.load(Ordering::SeqCst))
+}
+
+pub(crate) type ExternalAirTempWithOffsetFn = Arc<dyn Fn(Timestep, usize) -> f64 + Send + Sync>;
+
+pub(crate) fn external_air_temp_with_offset_fn(
+    external_conditions: Arc<ExternalConditions>,
+) -> ExternalAirTempWithOffsetFn {
+    Arc::from(move |timestep, offset| external_conditions.air_temp_with_offset(timestep, offset))
 }
 
 pub(crate) type HeatBalanceAllResults =

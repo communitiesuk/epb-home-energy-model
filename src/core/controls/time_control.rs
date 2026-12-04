@@ -1,6 +1,5 @@
 // This module provides structs to model time controls
 
-use crate::core::external_conditions::ExternalConditions;
 use crate::core::schedule::validate_schedule_length;
 use crate::core::simulation_time::{SimulationTimeIterator, Timestep, HOURS_IN_DAY};
 use crate::core::units::{HOURS_PER_DAY, WATTS_PER_KILOWATT};
@@ -16,6 +15,7 @@ use arcstr::ArcStr;
 use atomic_float::AtomicF64;
 use bounded_vec_deque::BoundedVecDeque;
 use delegate::delegate;
+use educe::Educe;
 use indexmap::IndexMap;
 use itertools::Itertools;
 use parking_lot::RwLock;
@@ -192,7 +192,7 @@ impl From<Control> for Option<SetpointOrCombinationControl> {
 
 use crate::compare_floats::min_of_2;
 use crate::core::energy_supply::energy_supply::EnergySupply;
-use crate::corpus::ObscureErrorReporter;
+use crate::corpus::{ExternalAirTempWithOffsetFn, ObscureErrorReporter};
 
 #[derive(Clone, Debug)]
 pub(crate) enum ControlSetPoint {
@@ -314,7 +314,8 @@ impl OnOffTimeControl {
 
 /// An object to model a control that governs electrical charging of a heat storage device
 /// that can respond to signals from the grid, for example when carbon intensity is low
-#[derive(Clone, Debug)]
+#[derive(Clone, Educe)]
+#[educe(Debug)]
 pub(crate) struct ChargeControl {
     logic_type: ControlLogicType,
     charge_time_control: OnOffControl,
@@ -323,7 +324,8 @@ pub(crate) struct ChargeControl {
     charge_level: Vec<Option<f64>>,
     temp_charge_cut: Option<f64>,
     temp_charge_cut_delta: Option<Vec<f64>>,
-    external_conditions: Option<Arc<ExternalConditions>>,
+    #[educe(Debug(ignore))]
+    external_temp_with_offset_fn: Option<ExternalAirTempWithOffsetFn>,
     external_sensor: Option<ExternalSensor>,
     heat_retention_data: Option<ChargeControlHeatRetentionFields>,
     charge_calc_time: f64,
@@ -368,7 +370,7 @@ impl ChargeControl {
         charge_level: Vec<Option<f64>>,
         temp_charge_cut: Option<f64>,
         temp_charge_cut_delta: Option<Vec<f64>>,
-        external_conditions: Option<Arc<ExternalConditions>>,
+        external_temp_with_offset_fn: Option<ExternalAirTempWithOffsetFn>,
         external_sensor: Option<ExternalSensor>,
         charge_calc_time: Option<f64>,
         obscure_error_reporter: ObscureErrorReporter,
@@ -407,10 +409,14 @@ impl ChargeControl {
                     bail!("Hhrsh ChargeControl definition is missing input temp_charge_cut parameters.");
                 }
 
-                if external_conditions.is_none() {
-                    bail!("Hhrsh ChargeControl definition is missing external conditions.");
-                }
-                let external_conditions = external_conditions.as_ref().unwrap(); // we know it exists at this point
+                let external_temp_with_offset_fn =
+                    if let Some(external_temp_with_offset_fn) = &external_temp_with_offset_fn {
+                        external_temp_with_offset_fn.clone()
+                    } else {
+                        bail!(
+                        "Hhrsh ChargeControl definition is missing access to external conditions."
+                    );
+                    };
 
                 // Initialize HHRSH-specific attributes
                 let steps_day = (HOURS_PER_DAY as f64 / simulation_timestep) as usize;
@@ -427,10 +433,12 @@ impl ChargeControl {
                     steps_day,
                 )));
                 for i in 0..steps_day {
-                    future_ext_temp.write().push_back(Some(
-                        external_conditions
-                            .air_temp_with_offset(simulation_time_iterator.current_iteration(), i),
-                    ));
+                    future_ext_temp
+                        .write()
+                        .push_back(Some(external_temp_with_offset_fn(
+                            simulation_time_iterator.current_iteration(),
+                            i,
+                        )));
                 }
                 let energy_to_store = Arc::new(RwLock::new(Some(0.0)));
                 Some(ChargeControlHeatRetentionFields {
@@ -445,10 +453,13 @@ impl ChargeControl {
             }
             ControlLogicType::HeatBattery => {
                 // Heat battery doesn't require temp_charge_cut but needs other parameters
-                if external_conditions.is_none() {
-                    bail!("Heat_battery ChargeControl definition is missing external conditions.");
-                }
-                let external_conditions = external_conditions.as_ref().unwrap(); // we know it exists at this point
+                let external_temp_with_offset_fn = if let Some(external_temp_with_offset_fn) =
+                    &external_temp_with_offset_fn
+                {
+                    external_temp_with_offset_fn.clone()
+                } else {
+                    bail!("Heat_battery ChargeControl definition is missing access to external conditions.");
+                };
 
                 // Initialize heat battery-specific attributes
                 let steps_day = (HOURS_PER_DAY as f64 / simulation_timestep) as usize;
@@ -465,10 +476,12 @@ impl ChargeControl {
                     steps_day,
                 )));
                 for i in 0..steps_day {
-                    future_ext_temp.write().push_back(Some(
-                        external_conditions
-                            .air_temp_with_offset(simulation_time_iterator.current_iteration(), i),
-                    ));
+                    future_ext_temp
+                        .write()
+                        .push_back(Some(external_temp_with_offset_fn(
+                            simulation_time_iterator.current_iteration(),
+                            i,
+                        )));
                 }
                 let energy_to_store = Arc::new(RwLock::new(Some(0.0)));
                 Some(ChargeControlHeatRetentionFields {
@@ -500,7 +513,7 @@ impl ChargeControl {
             charge_level,
             temp_charge_cut,
             temp_charge_cut_delta,
-            external_conditions,
+            external_temp_with_offset_fn,
             external_sensor,
             heat_retention_data,
             charge_calc_time,
@@ -553,12 +566,12 @@ impl ChargeControl {
 
                         // Controls can also be supplemented by an external weather sensor,
                         // which tends to act as a limiting device to prevent the storage heaters from overcharging.
-                        if let (Some(_), Some(external_conditions)) = (
+                        if let (Some(_), Some(external_temp_with_offset_fn)) = (
                             self.external_sensor.as_ref(),
-                            self.external_conditions.as_ref(),
+                            self.external_temp_with_offset_fn.as_ref(),
                         ) {
                             let limit =
-                                self.get_limit_factor(external_conditions.air_temp(simtime));
+                                self.get_limit_factor(external_temp_with_offset_fn(simtime, 0));
                             target_charge_nominal * limit
                         } else {
                             target_charge_nominal
@@ -575,12 +588,12 @@ impl ChargeControl {
                         //
                         // Controls can also be supplemented by an external weather sensor,
                         // which tends to act as a limiting device to prevent the storage heaters from overcharging.
-                        if let (Some(_), Some(external_conditions)) = (
+                        if let (Some(_), Some(external_temp_with_offset_fn)) = (
                             self.external_sensor.as_ref(),
-                            self.external_conditions.as_ref(),
+                            self.external_temp_with_offset_fn.as_ref(),
                         ) {
                             let limit =
-                                self.get_limit_factor(external_conditions.air_temp(simtime));
+                                self.get_limit_factor(external_temp_with_offset_fn(simtime, 0));
                             target_charge_nominal * limit
                         } else {
                             target_charge_nominal
@@ -626,13 +639,13 @@ impl ChargeControl {
             energy_to_store: energy_to_store_atomic,
         } = heat_retention_data;
         demand.write().push_front(Some(energy_demand));
-        if let Some(external_conditions) = self.external_conditions.as_ref() {
-            future_ext_temp.write().push_front(Some(
-                external_conditions.air_temp_with_offset(simtime, *steps_day),
-            ));
+        if let Some(external_temp_with_offset_fn) = self.external_temp_with_offset_fn.as_ref() {
+            future_ext_temp
+                .write()
+                .push_front(Some(external_temp_with_offset_fn(simtime, *steps_day)));
             past_ext_temp
                 .write()
-                .push_front(Some(external_conditions.air_temp(simtime)));
+                .push_front(Some(external_temp_with_offset_fn(simtime, 0)));
         }
 
         let future_hdh =
@@ -2268,8 +2281,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::external_conditions::DaylightSavingsConfig;
+    use crate::core::external_conditions::{DaylightSavingsConfig, ExternalConditions};
     use crate::core::simulation_time::{SimulationTime, SimulationTimeIterator};
+    use crate::corpus::external_air_temp_with_offset_fn;
     use rstest::*;
     use serde_json::json;
 
@@ -3455,7 +3469,9 @@ mod tests {
 
     mod test_charge_control {
         use super::*;
+        use crate::core::external_conditions::ExternalConditions;
         use crate::core::units::Orientation360;
+        use crate::corpus::external_air_temp_with_offset_fn;
         use pretty_assertions::assert_eq;
 
         fn simulation_time() -> SimulationTime {
@@ -3634,7 +3650,8 @@ mod tests {
                 vec![Some(1.0), Some(0.8)],
                 temp_charge_cut,
                 None,
-                external_conditions.map(Arc::new),
+                external_conditions
+                    .map(|ext_cond| external_air_temp_with_offset_fn(Arc::new(ext_cond))),
                 Some(external_sensor()),
                 None,
                 Default::default(),
@@ -3656,7 +3673,9 @@ mod tests {
                 vec![Some(1.0), Some(0.8)],
                 temp_charge_cut,
                 None,
-                external_conditions.map(Arc::new),
+                external_conditions
+                    .map(Arc::new)
+                    .map(external_air_temp_with_offset_fn),
                 Some(external_sensor()),
                 None,
                 Default::default(),
@@ -4015,7 +4034,9 @@ mod tests {
                 vec![Some(1.0), Some(0.8)],
                 Some(15.5),
                 Some(vec![0., 0.]),
-                Some(Arc::new(external_conditions())),
+                Some(external_air_temp_with_offset_fn(Arc::new(
+                    external_conditions(),
+                ))),
                 Some(external_sensor()),
                 None,
                 Default::default(),
@@ -4045,7 +4066,9 @@ mod tests {
                 vec![Some(1.0), Some(0.8)],
                 Some(15.5),
                 None,
-                Some(Arc::new(external_conditions)),
+                Some(external_air_temp_with_offset_fn(Arc::new(
+                    external_conditions,
+                ))),
                 Some(external_sensor()),
                 None,
                 Default::default(),
@@ -4090,7 +4113,9 @@ mod tests {
                 vec![Some(1.0), Some(0.8)],
                 Some(15.5),
                 None,
-                Some(Arc::new(external_conditions)),
+                Some(external_air_temp_with_offset_fn(Arc::new(
+                    external_conditions,
+                ))),
                 Some(external_sensor()),
                 None,
                 Default::default(),
@@ -4214,6 +4239,8 @@ mod tests {
 
     mod test_combination_time_control {
         use super::*;
+        use crate::core::external_conditions::ExternalConditions;
+        use crate::corpus::external_air_temp_with_offset_fn;
         use pretty_assertions::assert_eq;
         use std::collections::HashMap;
 
@@ -4319,7 +4346,9 @@ mod tests {
                 vec![Some(1.0), Some(0.8)],
                 Some(15.5),
                 None,
-                Some(Arc::new(external_conditions)),
+                Some(external_air_temp_with_offset_fn(Arc::new(
+                    external_conditions,
+                ))),
                 Some(external_sensor),
                 None,
                 Default::default(),
@@ -5431,7 +5460,9 @@ mod tests {
             [1.0, 0.8].into_iter().map(Some).collect(),
             Some(15.5),
             None,
-            Some(external_conditions.into()),
+            Some(external_air_temp_with_offset_fn(Arc::new(
+                external_conditions,
+            ))),
             Some(external_sensor),
             None,
             Default::default(),
