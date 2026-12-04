@@ -48,20 +48,56 @@ pub fn epw_weather_data_to_external_conditions(
     for (i, result) in reader.records().enumerate() {
         let record: csv::StringRecord = result.unwrap();
         if i == 0 {
-            latitude.replace(record.get(EPW_COLUMN_LATITUDE).unwrap().parse().unwrap());
-            longitude.replace(record.get(EPW_COLUMN_LONGITUDE).unwrap().parse().unwrap());
+            latitude.replace(
+                record
+                    .get(EPW_COLUMN_LATITUDE)
+                    .ok_or_else(|| ReadWeatherFileError::from(i))?
+                    .parse()
+                    .map_err(|_| (i, EPW_COLUMN_LATITUDE))?,
+            );
+            longitude.replace(
+                record
+                    .get(EPW_COLUMN_LONGITUDE)
+                    .ok_or_else(|| ReadWeatherFileError::from(i))?
+                    .parse()
+                    .map_err(|_| (i, EPW_COLUMN_LONGITUDE))?,
+            );
         } else if i >= 8 {
-            air_temperatures.push(record.get(EPW_COLUMN_AIR_TEMP).unwrap().parse().unwrap());
-            wind_speeds.push(record.get(EPW_COLUMN_WIND_SPEED).unwrap().parse().unwrap());
+            air_temperatures.push(
+                record
+                    .get(EPW_COLUMN_AIR_TEMP)
+                    .ok_or_else(|| ReadWeatherFileError::from(i))?
+                    .parse()
+                    .map_err(|_| (i, EPW_COLUMN_AIR_TEMP))?,
+            );
+            wind_speeds.push(
+                record
+                    .get(EPW_COLUMN_WIND_SPEED)
+                    .ok_or_else(|| ReadWeatherFileError::from(i))?
+                    .parse()
+                    .map_err(|_| (i, EPW_COLUMN_WIND_SPEED))?,
+            );
             wind_directions.push(
                 record
                     .get(EPW_COLUMN_WIND_DIRECTION)
-                    .unwrap()
+                    .ok_or_else(|| ReadWeatherFileError::from(i))?
                     .parse()
-                    .unwrap(),
+                    .map_err(|_| (i, EPW_COLUMN_WIND_DIRECTION))?,
             );
-            dir_beam_rad.push(record.get(EPW_COLUMN_DNI_RAD).unwrap().parse().unwrap());
-            diff_hor_rad.push(record.get(EPW_COLUMN_DIF_RAD).unwrap().parse().unwrap());
+            dir_beam_rad.push(
+                record
+                    .get(EPW_COLUMN_DNI_RAD)
+                    .ok_or_else(|| ReadWeatherFileError::from(i))?
+                    .parse()
+                    .map_err(|_| (i, EPW_COLUMN_DNI_RAD))?,
+            );
+            diff_hor_rad.push(
+                record
+                    .get(EPW_COLUMN_DIF_RAD)
+                    .ok_or_else(|| ReadWeatherFileError::from(i))?
+                    .parse()
+                    .map_err(|_| (i, EPW_COLUMN_DIF_RAD))?,
+            );
             ground_solar_reflc.push(SOLAR_REFLECTIVITY_OF_GROUND);
         }
     }
@@ -108,22 +144,48 @@ pub fn cibse_weather_data_to_external_conditions(
     let mut longitude: Option<f64> = None;
 
     for (i, result) in reader.records().enumerate() {
-        let record: csv::StringRecord = result.unwrap();
+        let record: csv::StringRecord = result.map_err(|_| i)?;
         if i == 5 {
-            longitude.replace(record[CIBSE_COLUMN_LONGITUDE].parse().unwrap());
-            latitude.replace(record[CIBSE_COLUMN_LATITUDE].parse().unwrap());
+            longitude.replace(
+                record[CIBSE_COLUMN_LONGITUDE]
+                    .parse()
+                    .map_err(|_| (i, CIBSE_COLUMN_LONGITUDE))?,
+            );
+            latitude.replace(
+                record[CIBSE_COLUMN_LATITUDE]
+                    .parse()
+                    .map_err(|_| (i, CIBSE_COLUMN_LATITUDE))?,
+            );
         } else if i >= 32 {
-            air_temperatures.push(record[CIBSE_COLUMN_AIR_TEMP].parse().unwrap());
+            air_temperatures.push(
+                record[CIBSE_COLUMN_AIR_TEMP]
+                    .parse()
+                    .map_err(|_| (i, CIBSE_COLUMN_AIR_TEMP))?,
+            );
             wind_speeds.push(
-                record[CIBSE_COLUMN_WIND_SPEED].parse::<f64>().unwrap()
+                record[CIBSE_COLUMN_WIND_SPEED]
+                    .parse::<f64>()
+                    .map_err(|_| (i, CIBSE_COLUMN_WIND_SPEED))?
                     / KNOTS_PER_METRES_PER_SECOND,
             );
-            wind_directions.push(record[CIBSE_COLUMN_WIND_DIRECTION].parse().unwrap());
+            wind_directions.push(
+                record[CIBSE_COLUMN_WIND_DIRECTION]
+                    .parse()
+                    .map_err(|_| (i, CIBSE_COLUMN_WIND_DIRECTION))?,
+            );
             // no DNI direct irradiation in file need to extract from global and diffuse values
-            let global_horiz_irr: f64 = record[CIBSE_COLUMN_GHI_RAD].parse().unwrap();
-            let diffuse_horiz_irr: f64 = record[CIBSE_COLUMN_DIF_RAD].parse().unwrap();
+            let global_horiz_irr: f64 = record[CIBSE_COLUMN_GHI_RAD]
+                .parse()
+                .map_err(|_| (i, CIBSE_COLUMN_GHI_RAD))?;
+            let diffuse_horiz_irr: f64 = record[CIBSE_COLUMN_DIF_RAD]
+                .parse()
+                .map_err(|_| (i, CIBSE_COLUMN_DIF_RAD))?;
             direct_beam_radiation.push(global_horiz_irr - diffuse_horiz_irr);
-            diffuse_horizontal_radiation.push(record[CIBSE_COLUMN_DIF_RAD].parse().unwrap());
+            diffuse_horizontal_radiation.push(
+                record[CIBSE_COLUMN_DIF_RAD]
+                    .parse()
+                    .map_err(|_| (i, CIBSE_COLUMN_DIF_RAD))?,
+            );
             ground_solar_reflc.push(SOLAR_REFLECTIVITY_OF_GROUND);
         }
     }
@@ -167,6 +229,25 @@ fn validate_weather_data(external_conditions: &ExternalConditions) -> ReadWeathe
 pub enum ReadWeatherFileError {
     #[error("Weather data should contain at least 8760 entries")]
     InvalidLength,
+    #[error("Encountered error reading data on line {line} and column {column}")]
+    BadRead { line: usize, column: usize },
+    #[error("Encountered row on line {line} that could not be parsed")]
+    BadRow { line: usize },
+}
+
+impl From<(usize, usize)> for ReadWeatherFileError {
+    fn from((index, column): (usize, usize)) -> Self {
+        Self::BadRead {
+            line: index + 1,
+            column: column + 1,
+        } // adding 1 here because converted usizes are expected to represent indexes starting from 0
+    }
+}
+
+impl From<usize> for ReadWeatherFileError {
+    fn from(index: usize) -> Self {
+        Self::BadRow { line: index + 1 }
+    }
 }
 
 pub type ReadWeatherFileResult<T> = Result<T, ReadWeatherFileError>;
