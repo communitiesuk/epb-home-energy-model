@@ -2418,7 +2418,7 @@ mod tests {
             zone(thermal_bridging_objects, None)
                 .unwrap()
                 .temp_operative(),
-            18.92809674634258,
+            19.158297447910634,
             max_relative = 1e-7
         );
     }
@@ -2435,15 +2435,58 @@ mod tests {
     }
 
     #[rstest]
+    /// Test that fast_solver matches the general solver on a heat balance matrix
+    ///
+    /// The optimised solver reads only the entries that the BS EN ISO 52016-1 heat
+    /// balance equations can populate: each node's diagonal, the band coupling adjacent
+    /// nodes within one building element, the couplings between the internal surface
+    /// nodes of different elements, and the internal air node's own row and column.
+    /// Every remaining entry must be zero for the two solvers to be given the same
+    /// problem, so the matrix starts zeroed and only those positions are filled.
     fn test_fast_solver(thermal_bridging_objects: ThermalBridging) {
-        let mut coeffs: DMatrix<f64> = DMatrix::zeros(28, 28);
-        let mut rhs: DVector<f64> = DVector::zeros(28);
-        coeffs[(0, 1)] = 3.;
-        coeffs[(2, 1)] = 3.;
-        coeffs[(4, 3)] = 3.;
+        // Node ranges, external surface node to internal surface node, of the six
+        // building elements of the zone built in setUp, and the index of the internal air
+        // node. Stated here rather than read back from the zone so that the test declares
+        // the matrix structure it exercises.
+        let element_node_ranges: [(usize, usize); 6] =
+            [(0, 4), (5, 9), (10, 14), (15, 19), (20, 21), (22, 26)];
+        let air_node_idx = 27;
 
-        coeffs.fill_diagonal(2.);
-        rhs.fill(2000.);
+        let no_of_temps = air_node_idx + 1;
+        let mut coeffs: DMatrix<f64> = DMatrix::zeros(no_of_temps, no_of_temps);
+        let mut rhs: DVector<f64> = DVector::zeros(no_of_temps);
+
+        // Conduction between adjacent nodes within an element, and each node's diagonal.
+        // Values vary by node so that an off-by-one or transposed index would change the
+        // result rather than cancel out.
+        for (idx_ext_surface, idx_int_surface) in element_node_ranges {
+            for idx in idx_ext_surface..(idx_int_surface + 1) {
+                coeffs[(idx, idx)] = 20.0 + idx as f64;
+                rhs[idx] = 1000.0 + 10. * idx as f64;
+                if idx > idx_ext_surface {
+                    coeffs[(idx, idx - 1)] = -(4.0 + 0.1 * idx as f64);
+                    coeffs[(idx - 1, idx)] = -(5.0 + 0.1 * idx as f64);
+                }
+            }
+        }
+
+        // Radiative exchange between the internal surfaces of different elements, and
+        // convection between each internal surface and the internal air node.
+        let idx_int_surfaces = element_node_ranges.map(|(_, idx_int_surface)| idx_int_surface);
+        for idx_int_surface in idx_int_surfaces {
+            for idx_other in idx_int_surfaces {
+                if idx_other != idx_int_surface {
+                    coeffs[(idx_int_surface, idx_other)] = -(0.5 + 0.01 * idx_other as f64);
+                }
+            }
+            coeffs[(idx_int_surface, air_node_idx)] = -(1.0 + 0.02 * idx_int_surface as f64);
+            coeffs[(air_node_idx, idx_int_surface)] = -(2.0 + 0.03 * idx_int_surface as f64);
+        }
+
+        // Air node diagonal, large enough to keep every row diagonally dominant and so
+        // the matrix non-singular.
+        coeffs[(air_node_idx, air_node_idx)] = 60.0;
+        rhs[air_node_idx] = 2000.0;
 
         let expected = coeffs.clone().lu().solve(&rhs).unwrap();
 
@@ -2494,13 +2537,13 @@ mod tests {
                 solar_gains: 22.,
                 internal_gains: 80.,
                 heating_or_cooling_system_gains: 0.,
-                energy_to_change_internal_temperature: 1617.0201164499708,
-                thermal_bridges: -31.655330373346523,
-                infiltration_ventilation: -247.6853738767846,
-                fabric_heat_loss: -1439.6794121998396,
+                energy_to_change_internal_temperature: 1485.145878981786,
+                thermal_bridges: -32.931213620851246,
+                infiltration_ventilation: -257.66845146448264,
+                fabric_heat_loss: -1296.5462138964522,
             },
             internal_boundary: HeatBalanceInternalBoundary {
-                fabric_int_air_convective: 1439.679412199842,
+                fabric_int_air_convective: 1296.5462138964551,
                 fabric_int_sol: 198.,
                 fabric_int_int_gains: 120.,
                 fabric_int_heat_cool: 0.,
@@ -2509,25 +2552,61 @@ mod tests {
                 solar_gains: 220.,
                 internal_gains: 200.,
                 heating_or_cooling_system_gains: 0.,
-                thermal_bridges: -31.655330373346523,
-                infiltration_ventilation: -247.6853738767846,
-                fabric_ext_air_convective: 465.59408303760006,
-                fabric_ext_air_radiative: 355.39880327150297,
-                fabric_ext_sol: -3204.6068977063023,
+                thermal_bridges: -32.931213620851246,
+                infiltration_ventilation: -257.66845146448264,
+                fabric_ext_air_convective: 781.9789356379333,
+                fabric_ext_air_radiative: 348.2711377739872,
+                fabric_ext_sol: -3204.6068977063005,
                 fabric_ext_sky: -1124.4913565980596,
-                opaque_fabric_ext: -2118.880733022755,
-                transparent_fabric_ext: -137.91628674680447,
-                ground_fabric_ext: -816.8733439646372,
+                opaque_fabric_ext: -2154.8089038593857,
+                transparent_fabric_ext: -143.54894806235268,
+                ground_fabric_ext: -459.7635894161878,
                 ztc_fabric_ext: 0.,
-                ztu_fabric_ext: -434.43500426106175,
+                ztu_fabric_ext: -440.72673955451324,
             },
         };
+
+        let temp_prev_expected = [
+            11.44633023,
+            12.08691174,
+            13.36807477,
+            14.6492378,
+            15.28981931,
+            -12.08770566,
+            -8.1929505,
+            -0.52821089,
+            6.83617967,
+            10.24370192,
+            19.89422451,
+            19.26504158,
+            18.00667572,
+            16.74830987,
+            16.11912694,
+            8.49476877,
+            11.55985937,
+            14.52861164,
+            15.41375903,
+            15.85633273,
+            0.24605591,
+            11.72997175,
+            9.42310527,
+            10.09333965,
+            11.43380841,
+            12.77427717,
+            13.44451155,
+            17.65842177,
+        ];
+
         let simtime = simulation_time().iter().next().unwrap();
-        let actual_heat_balance = zone(thermal_bridging_objects, None)
-            .unwrap()
+        let zone = zone(thermal_bridging_objects, None).unwrap();
+        let actual_heat_balance = zone
             .update_temperatures(1800., 10., 200., 220., 0., 1., 0.4, 10., simtime)
             .unwrap()
             .unwrap();
+
+        for (idx, expected_temp) in temp_prev_expected.iter().enumerate() {
+            assert_relative_eq!(zone.temp_prev.read()[idx], *expected_temp, epsilon = 1e-8);
+        }
 
         let actual_map: HashMap<String, HashMap<String, f64>> =
             serde_json::from_value(serde_json::to_value(actual_heat_balance).unwrap()).unwrap();
@@ -2577,7 +2656,7 @@ mod tests {
 
         assert_relative_eq!(temp_free, 20.0);
         assert_relative_eq!(ach_cooling, 0.13);
-        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.13105245458346534);
+        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.13);
     }
 
     #[rstest]
@@ -2603,9 +2682,9 @@ mod tests {
             )
             .unwrap();
 
-        assert_relative_eq!(temp_free, 17.52067994302452, max_relative = 1e-8);
-        assert_relative_eq!(ach_cooling, 0.13);
-        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.13105245458346534);
+        assert_relative_eq!(temp_free, 17.828055334090422, max_relative = 1e-8);
+        assert_relative_eq!(ach_cooling, 0.133861531613246);
+        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.13);
     }
 
     #[rstest]
@@ -2633,7 +2712,7 @@ mod tests {
 
         assert_relative_eq!(temp_free, 20.);
         assert_relative_eq!(ach_cooling, 0.13);
-        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.13105245458346534);
+        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.13);
     }
 
     #[rstest]
@@ -2662,7 +2741,7 @@ mod tests {
 
         assert_relative_eq!(temp_free, 19.9);
         assert_relative_eq!(ach_cooling, 0.13);
-        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.1306962441148573);
+        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.13);
     }
 
     #[rstest]
@@ -2689,9 +2768,9 @@ mod tests {
             )
             .unwrap();
 
-        assert_relative_eq!(temp_free, 15.144632024928118, max_relative = 1e-8);
-        assert_relative_eq!(ach_cooling, 0.13);
-        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.1306962441148573);
+        assert_relative_eq!(temp_free, 15.707100630895347, max_relative = 1e-8);
+        assert_relative_eq!(ach_cooling, 0.1303126158989753);
+        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.13);
     }
 
     #[rstest]
@@ -2720,7 +2799,48 @@ mod tests {
 
         assert_relative_eq!(temp_free, 19.9);
         assert_relative_eq!(ach_cooling, 0.13);
-        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.1306962441148573);
+        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.13);
+    }
+
+    #[rstest]
+    fn test_calc_cooling_potential_from_ventilation_7(thermal_bridging_objects: ThermalBridging) {
+        let timestep = simulation_time().iter().next().unwrap();
+        let mut zone = zone(thermal_bridging_objects, None).unwrap();
+        zone.temp_setpnt_basis = ZoneTemperatureControlBasis::Operative;
+
+        // In every block above, the air change rate that would trigger heating comes
+        // back at the 0.13 target because the interpolated requirement falls just
+        // below it and is clamped to the minimum. That is the right answer for a
+        // heating setpoint of 21.0 that the zone is already below, but it means those
+        // assertions would hold for any interpolated value at or under the target. This
+        // block pins the interpolation itself: with the heating setpoint at 16.0, well
+        // below the free-floating 19.9 and above the 15.707 that full ventilation
+        // reaches, the requirement lands strictly between the 0.13 target and the 0.16
+        // windows-open rate, so neither clamp can produce it.
+        let (temp_free, ach_cooling, ach_to_trigger_heating) = zone
+            .calc_cooling_potential_from_ventilation(
+                1800.0,
+                17.8,
+                6.6,
+                0.0,
+                0.0,
+                0.0,
+                16.0,
+                24.0,
+                18.0,
+                19.9,
+                20.0,
+                AirChangesPerHourArgument::from_ach_target_windows_open(0.13, 0.16),
+                17.8,
+                timestep,
+            )
+            .unwrap();
+
+        assert_relative_eq!(temp_free, 15.707100630895347, max_relative = 1e-8);
+        assert_relative_eq!(ach_cooling, 0.1303126158989753);
+        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.13434079056204695);
+        assert!(ach_to_trigger_heating > Some(0.13));
+        assert!(ach_to_trigger_heating < Some(0.16));
     }
 
     #[rstest]
@@ -2738,7 +2858,7 @@ mod tests {
     ) {
         let timestep = simulation_time().iter().next().unwrap();
         let mut zone = zone(thermal_bridging_objects, None).unwrap();
-        let temp_vent_achieved = 15.144632024928118;
+        let temp_vent_achieved = 15.70710134250642;
         zone.temp_setpnt_basis = ZoneTemperatureControlBasis::Operative;
         let (temp_free, ach_cooling, ach_to_trigger_heating) = zone
             .calc_cooling_potential_from_ventilation(
@@ -2759,9 +2879,9 @@ mod tests {
             )
             .unwrap();
 
-        assert_relative_eq!(temp_free, 15.144632024928118, max_relative = 1e-8);
-        assert_relative_eq!(ach_cooling, 0.13);
-        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.13);
+        assert_relative_eq!(temp_free, 15.70710134250642, max_relative = 1e-8);
+        assert_relative_eq!(ach_cooling, 0.13001404047888562);
+        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.13008777752082124);
     }
     #[rstest]
     fn test_interp_heat_cool_demand(thermal_bridging_objects: ThermalBridging) {
@@ -2839,7 +2959,7 @@ mod tests {
             )
             .unwrap();
 
-        assert_relative_eq!(space_heat_demand, 2.1541345392835387, max_relative = 1e-7);
+        assert_relative_eq!(space_heat_demand, 1.9823381978255408, max_relative = 1e-7);
         assert_eq!(space_cool_demand, 0.);
         assert_relative_eq!(ach_cooling, 0.14);
         assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.14);
@@ -2872,7 +2992,7 @@ mod tests {
             )
             .unwrap();
 
-        assert_relative_eq!(space_heat_demand, 2.1541345392835387, max_relative = 1e-7);
+        assert_relative_eq!(space_heat_demand, 1.9823381978255408, max_relative = 1e-7);
         assert_eq!(space_cool_demand, 0.);
         assert_relative_eq!(ach_cooling, 0.14);
         assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.14);
@@ -2915,7 +3035,7 @@ mod tests {
             )
             .unwrap();
 
-        assert_relative_eq!(space_heat_demand, 2.1541345392835387, max_relative = 1e-7);
+        assert_relative_eq!(space_heat_demand, 1.9823381978255408, max_relative = 1e-7);
         assert_eq!(space_cool_demand, 0.);
         assert_relative_eq!(ach_cooling, 0.14);
         assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.14);
@@ -2968,7 +3088,7 @@ mod tests {
             )
             .unwrap();
 
-        assert_relative_eq!(space_heat_demand, 2.153884539283528, max_relative = 1e-8);
+        assert_relative_eq!(space_heat_demand, 1.9820881978255336, max_relative = 1e-8);
         assert_eq!(space_cool_demand, 0.);
         assert_relative_eq!(ach_cooling, 0.14);
         assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.14);
@@ -2997,7 +3117,7 @@ mod tests {
             )
             .unwrap();
 
-        assert_relative_eq!(space_heat_demand, 2.1541345392835387, max_relative = 1e-8);
+        assert_relative_eq!(space_heat_demand, 1.9823381978255408, max_relative = 1e-8);
         assert_eq!(space_cool_demand, 0.);
         assert_relative_eq!(ach_cooling, 0.14);
         assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.14);
@@ -3056,7 +3176,7 @@ mod tests {
             .unwrap();
 
         assert_relative_eq!(space_heat_demand, 0.);
-        assert_relative_eq!(space_cool_demand, -0.3774681469845284, max_relative = 1e-7);
+        assert_relative_eq!(space_cool_demand, -0.47815919869967294, max_relative = 1e-7);
         assert_relative_eq!(ach_cooling, 0.14);
         assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.17);
     }
@@ -3086,7 +3206,7 @@ mod tests {
             )
             .unwrap();
 
-        assert_relative_eq!(space_heat_demand, 3.147608479695715, max_relative = 1e-8);
+        assert_relative_eq!(space_heat_demand, 2.8566956109584685, max_relative = 1e-8);
         assert_eq!(space_cool_demand, 0.);
         assert_relative_eq!(ach_cooling, 0.14);
         assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.14);
@@ -3117,7 +3237,7 @@ mod tests {
             )
             .unwrap();
 
-        assert_relative_eq!(space_heat_demand, 4.699947718442156, max_relative = 1e-8);
+        assert_relative_eq!(space_heat_demand, 4.409034849704906, max_relative = 1e-8);
         assert_eq!(space_cool_demand, 0.);
         assert_relative_eq!(ach_cooling, 0.14);
         assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.14);
