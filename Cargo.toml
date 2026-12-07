@@ -32,7 +32,7 @@ indexmap = { version = "2.13.1", features = ["serde", "arbitrary"] }
 indicatif = { version = "0.18.4", optional = true }
 interp = "2.1.1"
 itertools = "0.15.0"
-jsonschema = { version = "0.63.2", default-features = false, features = ["macros"] }
+jsonschema = { version = "0.64.1", default-features = false, features = ["macros"] }
 monostate = "1.0.2"
 nalgebra = "0.35.0"
 ordered-float = "5.5.1"
