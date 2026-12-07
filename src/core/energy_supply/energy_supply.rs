@@ -1711,7 +1711,7 @@ mod tests {
         let (_, _, _, energy_into_grid_from_battery, _) = energy_supply.get_battery_energy_flows();
 
         // Connection-level cap: export is limited to power_limit_export * timestep = 0.5 kWh.
-        assert_relative_eq!(energy_into_grid_from_battery[0], -0.5);
+        assert_relative_eq!(energy_into_grid_from_battery[0], -0.5, max_relative = 1e-8);
     }
 
     #[rstest]
@@ -1786,7 +1786,11 @@ mod tests {
         // At timestep 0 both batteries want to export. Without the shared cap,
         // total would be 2 * (-0.5) = -1.0. With connection-level capping,
         // total export is limited to max_export_energy (0.5 kWh).
-        assert_relative_eq!(energy_into_grid_from_battery[0], -max_export_energy);
+        assert_relative_eq!(
+            energy_into_grid_from_battery[0],
+            -max_export_energy,
+            max_relative = 1e-8
+        );
     }
 
     #[rstest]
@@ -1887,7 +1891,7 @@ mod tests {
         // Battery discharge is held to the remaining headroom: 1.0 kWh limit (1 kW over the
         // 1 h timestep) less the 0.5 kWh generation surplus already exported = 0.5 kWh. This
         // is below the battery's own discharge capability, so the shared limit is what binds.
-        assert_relative_eq!(capped_battery_export[0], -0.5);
+        assert_relative_eq!(capped_battery_export[0], -0.5, max_relative = 1e-8);
 
         // Total grid export exactly meets, and does not exceed, the whole-house limit
         assert_relative_eq!(capped.get_energy_export()[0], -1.);

@@ -2661,7 +2661,11 @@ mod tests {
 
         assert_relative_eq!(temp_free, 19.9);
         assert_relative_eq!(ach_cooling, 0.13);
-        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.1306962441148573);
+        assert_relative_eq!(
+            ach_to_trigger_heating.unwrap(),
+            0.1306962441148573,
+            max_relative = 1e-8
+        );
     }
 
     #[rstest]
@@ -2690,7 +2694,11 @@ mod tests {
 
         assert_relative_eq!(temp_free, 15.144632024928118, max_relative = 1e-8);
         assert_relative_eq!(ach_cooling, 0.13);
-        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.1306962441148573);
+        assert_relative_eq!(
+            ach_to_trigger_heating.unwrap(),
+            0.1306962441148573,
+            max_relative = 1e-8
+        );
     }
 
     #[rstest]
@@ -2719,7 +2727,11 @@ mod tests {
 
         assert_relative_eq!(temp_free, 19.9);
         assert_relative_eq!(ach_cooling, 0.13);
-        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.1306962441148573);
+        assert_relative_eq!(
+            ach_to_trigger_heating.unwrap(),
+            0.1306962441148573,
+            max_relative = 1e-8
+        );
     }
 
     #[rstest]

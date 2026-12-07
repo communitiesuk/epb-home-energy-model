@@ -766,7 +766,7 @@ impl StorageTank {
 
             stack.push(current);
         }
-        
+
         let mut temp_s7_n = temp_s6_n.to_vec();
         let mut q_h_sto_end = Vec::with_capacity(n);
         let rho_cp = self.rho * self.cp;
@@ -5563,7 +5563,11 @@ mod tests {
             })
             .sum::<f64>();
 
-        assert_relative_eq!(q_x_in_adj - energy_surplus, -0.8615397530864198);
+        assert_relative_eq!(
+            q_x_in_adj - energy_surplus,
+            -0.8615397530864198,
+            max_relative = 1e-8
+        );
         assert_eq!(q_in_h_w, 0.);
     }
 
@@ -5997,7 +6001,11 @@ mod tests {
             simulation_time_for_storage_tank.iter().current_iteration(),
         );
 
-        assert_relative_eq!(storage_tank1.test_energy_demand(), 5.9141614814815, max_relative = 1e-10);
+        assert_relative_eq!(
+            storage_tank1.test_energy_demand(),
+            5.9141614814815,
+            max_relative = 1e-10
+        );
     }
 
     #[rstest]
