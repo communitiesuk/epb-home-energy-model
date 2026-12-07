@@ -1,6 +1,7 @@
 use crate::core::units::{Orientation360, KNOTS_PER_METRES_PER_SECOND};
-use csv::ReaderBuilder as CsvReaderBuilder;
+use csv::{ReaderBuilder as CsvReaderBuilder, StringRecord};
 use std::io::Read;
+use std::str::FromStr;
 use thiserror::Error;
 
 const EPW_COLUMN_LONGITUDE: usize = 7;
@@ -146,16 +147,8 @@ pub fn cibse_weather_data_to_external_conditions(
     for (i, result) in reader.records().enumerate() {
         let record: csv::StringRecord = result.map_err(|_| i)?;
         if i == 5 {
-            longitude.replace(
-                record[CIBSE_COLUMN_LONGITUDE]
-                    .parse()
-                    .map_err(|_| (i, CIBSE_COLUMN_LONGITUDE))?,
-            );
-            latitude.replace(
-                record[CIBSE_COLUMN_LATITUDE]
-                    .parse()
-                    .map_err(|_| (i, CIBSE_COLUMN_LATITUDE))?,
-            );
+            longitude.replace(field_in_record(CIBSE_COLUMN_LONGITUDE, &record, i)?);
+            latitude.replace(field_in_record(CIBSE_COLUMN_LATITUDE, &record, i)?);
         } else if i >= 32 {
             air_temperatures.push(
                 record[CIBSE_COLUMN_AIR_TEMP]
@@ -205,6 +198,18 @@ pub fn cibse_weather_data_to_external_conditions(
 
     validate_weather_data(&external_conditions)?;
     Ok(external_conditions)
+}
+
+fn field_in_record<T: FromStr>(
+    field: usize,
+    record: &StringRecord,
+    row_index: usize,
+) -> ReadWeatherFileResult<T> {
+    record
+        .get(field)
+        .ok_or_else(|| ReadWeatherFileError::from(row_index))?
+        .parse()
+        .map_err(|_| ReadWeatherFileError::from((row_index, field)))
 }
 
 fn validate_weather_data(external_conditions: &ExternalConditions) -> ReadWeatherFileResult<()> {
