@@ -6,6 +6,7 @@ use crate::core::units::{Orientation360, DAYS_PER_YEAR, HOURS_PER_DAY};
 use crate::input::ExternalConditionsInput;
 use crate::summing::precise_sum;
 use anyhow::{anyhow, bail};
+use approx::relative_eq;
 #[cfg(test)]
 use approx::{AbsDiffEq, RelativeEq};
 use itertools::Itertools;
@@ -177,11 +178,13 @@ pub struct ExternalConditions {
 ///                        applicable but not taken into account,
 ///                        not applicable
 /// * `leap_day_included` - whether climate data includes a leap day, true or false (single value)
-/// * `direct_beam_conversion_needed` - A flag to indicate whether direct beam radiation from climate data needs to be
-///                                     converted from horizontal to normal incidence. If normal direct beam radiation
+/// * `direct_beam_conversion_needed` - A flag to indicate whether direct beam radiation from
+///                                     climate data needs to be converted from horizontal to normal
+///                                     incidence. If normal direct beam radiation
 ///                                     values are provided then no conversion is needed.
-/// * `shading_segments` - data splitting the ground plane into segments (8-36) and giving height
-///                        and distance to shading objects surrounding the building
+/// * `shading_segments` - data splitting the ground plane into segments (8-36), each giving the
+///                        type, height above ground level and horizontal distance of the shading
+///                        objects it contains
 impl ExternalConditions {
     pub fn new(
         simulation_time: &SimulationTimeIterator,
@@ -337,11 +340,13 @@ impl ExternalConditions {
 
         // these are used in solar_angle_of_incidence
         // we pre-calculate them for each timestep here
-        let sun_vectors = simtime.map(|it| {
-            let solar_declination =  solar_declinations[it.current_day() as usize];
-            let solar_hour_angle = solar_hour_angles[it.current_hour() as usize];
-            Self::sun_vector(latitude, solar_declination, solar_hour_angle)
-        }).collect_vec();
+        let sun_vectors = simtime
+            .map(|it| {
+                let solar_declination = solar_declinations[it.current_day() as usize];
+                let solar_hour_angle = solar_hour_angles[it.current_hour() as usize];
+                Self::sun_vector(latitude, solar_declination, solar_hour_angle)
+            })
+            .collect_vec();
 
         Self {
             air_temps,
@@ -539,14 +544,14 @@ impl ExternalConditions {
             .to_degrees()
     }
 
-    pub(crate) fn sun_vector(latitude: f64, solar_declination: f64, solar_hour_angle: f64) -> [f64; 3] {
+    pub(crate) fn sun_vector(
+        latitude: f64,
+        solar_declination: f64,
+        solar_hour_angle: f64,
+    ) -> [f64; 3] {
         let (sin_lat, cos_lat) = latitude.to_radians().sin_cos();
-        let (sin_dec, cos_dec) = solar_declination
-            .to_radians()
-            .sin_cos();
-        let (sin_ha, cos_ha) = solar_hour_angle
-            .to_radians()
-            .sin_cos();
+        let (sin_dec, cos_dec) = solar_declination.to_radians().sin_cos();
+        let (sin_ha, cos_ha) = solar_hour_angle.to_radians().sin_cos();
 
         [
             cos_dec * sin_lat * cos_ha - sin_dec * cos_lat,
@@ -558,11 +563,7 @@ impl ExternalConditions {
     fn surface_normal(tilt: f64, orientation: Orientation360) -> [f64; 3] {
         let (sin_tilt, cos_tilt) = tilt.to_radians().sin_cos();
         let (sin_ori, cos_ori) = orientation.transform_to_180().to_radians().sin_cos();
-        [
-            sin_tilt * cos_ori,
-            sin_tilt * sin_ori,
-            cos_tilt,
-        ]
+        [sin_tilt * cos_ori, sin_tilt * sin_ori, cos_tilt]
     }
 
     fn cos_angle_of_incidence(normal: [f64; 3], sun: [f64; 3]) -> f64 {
@@ -630,8 +631,8 @@ impl ExternalConditions {
         let normal = Self::surface_normal(tilt, orientation);
         let sun = self.sun_vectors[timestep.index];
 
-        let direct_irradiance = self.direct_beam_radiation(timestep.index)
-            * Self::cos_angle_of_incidence(normal, sun);
+        let direct_irradiance =
+            self.direct_beam_radiation(timestep.index) * Self::cos_angle_of_incidence(normal, sun);
 
         if direct_irradiance < 0.0 {
             0.0
@@ -657,10 +658,7 @@ impl ExternalConditions {
         let sun = self.sun_vectors[timestep.index];
         let normal = Self::surface_normal(tilt, orientation);
 
-        let a = max_of_2(
-            0.,
-            Self::cos_angle_of_incidence(normal, sun)
-        );
+        let a = max_of_2(0., Self::cos_angle_of_incidence(normal, sun));
         let b = max_of_2(
             85.0f64.to_radians().cos(),
             self.solar_zenith_angles[timestep.current_hour() as usize]
@@ -701,7 +699,8 @@ impl ExternalConditions {
         // # Calculate components of diffuse radiation
         let diffuse_irr_sky =
             diffuse_horizontal_radiation * (1.0 - f1) * ((1.0 + tilt.to_radians().cos()) / 2.0);
-        let diffuse_irr_circumsolar = self.circumsolar_irradiance(diffuse_horizontal_radiation, tilt, orientation, timestep);
+        let diffuse_irr_circumsolar =
+            self.circumsolar_irradiance(diffuse_horizontal_radiation, tilt, orientation, timestep);
         let diffuse_irr_horiz = diffuse_horizontal_radiation * f2 * tilt.to_radians().sin();
 
         DiffuseIrradiance(
@@ -746,7 +745,7 @@ impl ExternalConditions {
         orientation: Orientation360,
         timestep: Timestep,
     ) -> f64 {
-            diffuse_horizontal_radiation
+        diffuse_horizontal_radiation
             * self.f1_circumsolar_brightness_coefficients[timestep.index]
             * self.a_over_b(tilt, orientation, timestep)
     }
@@ -1197,7 +1196,7 @@ impl ExternalConditions {
         let diffuse_irr_ref = diffuse_breakdown.ground_refl;
         let diffuse_irr_total = diffuse_irr_sky + diffuse_irr_hor + diffuse_irr_ref;
 
-        if diffuse_irr_total == 0. {
+        if relative_eq!(diffuse_irr_total, 0., epsilon = 1e-10) {
             bail!("Zero diffuse radiation with non-zero direct radiation.");
         };
 
@@ -1320,7 +1319,7 @@ impl ExternalConditions {
                 let rear_arc_proportion = (rap00 + rap11 + rap01 + rap10) / deg_arc;
 
                 // Segment f_sky contribution in forward direction
-                let f_sky_seg_front = if tilt == 0. {
+                let f_sky_seg_front = if relative_eq!(tilt, 0., epsilon = 1e-10) {
                     f_sky * (deg_seg / 360.)
                 } else {
                     front_arc_proportion * 0.5f64.min(f_sky)
@@ -1445,6 +1444,25 @@ impl ExternalConditions {
                 f_sky_new += f_sky_front + f_sky_rear;
             }
         }
+
+        // Remote obstacles can only reduce the sky view, so the shaded sky view
+        // factor can never physically exceed the unshaded one. Summing the
+        // per-segment contributions in floating point can overshoot f_sky by a
+        // few times the rounding error of a single addition, because a segment
+        // width such as 10 degrees out of 360 cannot be held exactly in binary.
+        // For a horizontal element that overshoot would take the acos argument
+        // fractionally above 1 and raise a domain error, so absorb it. An
+        // overshoot larger than rounding means the segments cover the compass
+        // more than once, which nothing else checks, so that is reported rather
+        // than absorbed.
+        // Segments covering the compass exactly once overshoot only by that
+        // rounding error, so the tolerance sits several orders of magnitude
+        // above it and far below the smallest duplicated segment.
+        const F_SKY_OVERSHOOT_TOLERANCE: f64 = 1e-12;
+        if f_sky_new - f_sky > F_SKY_OVERSHOOT_TOLERANCE {
+            bail!("Shaded sky view factor ({f_sky_new}) exceeds the unshaded sky view factor ({f_sky}). Check that the shading segments cover the compass exactly once.");
+        }
+        let f_sky_new = f_sky_new.min(f_sky);
 
         // Calculate Fdiff for remote obstacles
         // Allow for tilt = 180deg (i.e. f_sky = 0) case
@@ -1686,60 +1704,68 @@ impl ExternalConditions {
                 // # Fins and remote obstacles (eqns F.11 and F.12): Top half of each eqn
                 // # is view factor to sky (F.11) or ground (F.12) with fins and distant
                 // # obstacles
-                let f_sh_dif_fins = if view_factor_sky_no_obstacles == 0.0 {
-                    1.0
-                } else {
-                    (1.0 - f_w_s) * f_w_sky / view_factor_sky_no_obstacles
-                };
-                let f_sh_ref_fins = if view_factor_ground_no_obstacles == 0.0 {
-                    1.0
-                } else {
-                    (1.0 - f_w_s) * (1.0 - f_w_sky) / view_factor_ground_no_obstacles
-                };
+                let f_sh_dif_fins =
+                    if relative_eq!(view_factor_sky_no_obstacles, 0.0, epsilon = 1e-10) {
+                        1.0
+                    } else {
+                        (1.0 - f_w_s) * f_w_sky / view_factor_sky_no_obstacles
+                    };
+                let f_sh_ref_fins =
+                    if relative_eq!(view_factor_ground_no_obstacles, 0.0, epsilon = 1e-10) {
+                        1.0
+                    } else {
+                        (1.0 - f_w_s) * (1.0 - f_w_sky) / view_factor_ground_no_obstacles
+                    };
 
                 // Overhangs and remote obstacles (eqns F.13 and F.14)
                 // Top half of eqn F.13 is view factor to sky with overhangs
-                let f_sh_dif_overhangs = if view_factor_sky_no_obstacles == 0.0 {
-                    1.0
-                } else {
-                    (f_w_sky - f_w_o) / view_factor_sky_no_obstacles
-                };
+                let f_sh_dif_overhangs =
+                    if relative_eq!(view_factor_sky_no_obstacles, 0.0, epsilon = 1e-10) {
+                        1.0
+                    } else {
+                        (f_w_sky - f_w_o) / view_factor_sky_no_obstacles
+                    };
 
                 // Top half of eqn F.14 is view factor to ground with distant obstacles,
                 // but does not account for overhangs blocking any part of the view of
                 // the ground, presumably because this will not happen in the vast
                 // majority of cases
-                let f_sh_ref_overhangs = if view_factor_ground_no_obstacles == 0.0 {
-                    // Shading makes no difference if ground not visible (avoid divide-by-zero)
-                    1.0
-                } else {
-                    (1.0 - f_w_sky) / view_factor_ground_no_obstacles
-                };
+                let f_sh_ref_overhangs =
+                    if relative_eq!(view_factor_ground_no_obstacles, 0.0, epsilon = 1e-10) {
+                        // Shading makes no difference if ground not visible (avoid divide-by-zero)
+                        1.0
+                    } else {
+                        (1.0 - f_w_sky) / view_factor_ground_no_obstacles
+                    };
 
                 // Obstacles adjacent to surface (e.g. balcony rails, garden walls). Not explicitly
                 // covered by 52016-1 or -2, therefore derived from first principles and general
                 // method basis.
 
                 let net_shade_height = obstacle_height - base_height;
-                let f_sh_dif_obs = if view_factor_sky_no_obstacles == 0. || net_shade_height <= 0. {
-                    // Shading makes no difference if sky not visible (avoid divide-by-zero)
-                    1.0
-                } else {
-                    // height of element above obstacle
-                    let height_above_obstacle = 0.0f64.max(height - net_shade_height);
-                    // proportion of element above obstacle
-                    let prop_above_obstacle = height_above_obstacle / height;
-                    // angle between midpoint of shaded section and top of obstacle
-                    let angle_obst = ((net_shade_height / 2.) / obstacle_distance)
-                        .atan()
-                        .to_degrees();
-                    // Sky view factor reduction
-                    let f_w_ob = view_factor_sky_no_obstacles
-                        .min(((1. - (90. - angle_obst)).to_radians().sin()) * 0.5)
-                        * (1. - prop_above_obstacle)
-                        * (1. - obstacle_transparency);
-                    (view_factor_sky_no_obstacles - f_w_ob) / view_factor_sky_no_obstacles
-                };
+                let f_sh_dif_obs =
+                    if relative_eq!(view_factor_sky_no_obstacles, 0., epsilon = 1e-10)
+                        || net_shade_height < 0.
+                        || relative_eq!(net_shade_height, 0., epsilon = 1e-10)
+                    {
+                        // Shading makes no difference if sky not visible (avoid divide-by-zero)
+                        1.0
+                    } else {
+                        // height of element above obstacle
+                        let height_above_obstacle = 0.0f64.max(height - net_shade_height);
+                        // proportion of element above obstacle
+                        let prop_above_obstacle = height_above_obstacle / height;
+                        // angle between midpoint of shaded section and top of obstacle
+                        let angle_obst = ((net_shade_height / 2.) / obstacle_distance)
+                            .atan()
+                            .to_degrees();
+                        // Sky view factor reduction
+                        let f_w_ob = view_factor_sky_no_obstacles
+                            .min(((1. - (90. - angle_obst)).to_radians().sin()) * 0.5)
+                            * (1. - prop_above_obstacle)
+                            * (1. - obstacle_transparency);
+                        (view_factor_sky_no_obstacles - f_w_ob) / view_factor_sky_no_obstacles
+                    };
 
                 // The impact of obstacles on ground reflected irradiance is difficult to calculate
                 // as there is no defined reference ground distance to determine shading impact.
@@ -1820,7 +1846,7 @@ impl ExternalConditions {
             ));
         }
 
-        if direct + diffuse == 0.0 {
+        if relative_eq!(direct + diffuse, 0.0, epsilon = 1e-10) {
             return Ok((0.0, 0.0));
         }
 
@@ -2601,7 +2627,7 @@ fn init_dimensionless_clearness_parameter(
     solar_altitude: f64,
 ) -> f64 {
     // returns the dimensionless clearness parameter, E, anisotropic sky conditions (Perez model)
-    if diffuse_horizontal_radiation == 0.0 {
+    if relative_eq!(diffuse_horizontal_radiation, 0.0, epsilon = 1e-10) {
         999.0
     } else {
         (((diffuse_horizontal_radiation + direct_beam_radiation) / diffuse_horizontal_radiation)
@@ -2634,6 +2660,7 @@ mod tests {
     use approx::assert_relative_eq;
     use pretty_assertions::assert_eq;
     use rstest::*;
+    use std::iter::repeat_n;
 
     const BASE_AIR_TEMPS: [f64; 24] = [
         0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 7.5, 10.0, 12.5, 15.0, 19.5, 17.0,
@@ -5609,6 +5636,114 @@ mod tests {
         );
 
         assert_relative_eq!(result.unwrap(), 0.7568828523411675, max_relative = 0.01);
+    }
+
+    #[rstest]
+    /// Test a horizontal element whose segments are not exact binary fractions of a circle.
+    ///
+    /// The per-segment sky view contributions for a horizontal element are
+    /// f_sky * 10 / 360, which cannot be held exactly in binary, so summing 36
+    /// of them gives fractionally more than 1.0. Without capping the sum at
+    /// f_sky the effective tilt calculation would call acos on an argument
+    /// fractionally above 1 and raise a math domain error.
+    fn test_diffuse_shading_reduction_factor_horizontal_many_segments(
+        mut external_conditions: ExternalConditions,
+        simulation_time: SimulationTime,
+    ) {
+        // A horizontal element sees no ground, so the ground reflected component
+        // of its diffuse breakdown is zero, as ground_reflection_irradiance gives
+        // at tilt 0.
+        let diffuse_breakdown = DiffuseBreakdown {
+            sky: 12.0,
+            circumsolar: 0.0,
+            horiz: 0.0,
+            ground_refl: 0.0,
+        };
+        let tilt = 0.0;
+        let height = 3.3;
+        let base_height = 2.85;
+        let width = 3.3;
+        let orientation = Orientation360::new(180.).unwrap();
+        let window_shading = vec![];
+        let f_sky = 1.0;
+
+        external_conditions.shading_segments.replace(
+            (0..36)
+                .map(|i| ShadingSegment {
+                    start360: Orientation360::new(10.0 * i as f64).unwrap(),
+                    end360: Orientation360::new(10.0 * (i + 1) as f64).unwrap(),
+                    ..Default::default()
+                })
+                .collect(),
+        );
+
+        // With no remote obstacles nothing is shaded, so the sky and horizon
+        // diffuse irradiance pass through unreduced and there is no ground
+        // reflected contribution to either side of the ratio:
+        // (12.0 + 0.0 + 0.0) / (12.0 + 0.0 + 0.0) = 1.0
+        assert_eq!(
+            external_conditions
+                .diffuse_shading_reduction_factor(
+                    diffuse_breakdown,
+                    tilt,
+                    height,
+                    base_height,
+                    width,
+                    orientation,
+                    Some(&window_shading),
+                    f_sky,
+                    simulation_time.iter().next().unwrap()
+                )
+                .unwrap(),
+            1.0
+        );
+    }
+
+    #[rstest]
+    /// Test that segments covering the compass more than once are rejected.
+    ///
+    /// Nothing validates the coverage of the segment list when it is read, so a
+    /// list that repeats the compass is only visible here, as a shaded sky view
+    /// factor larger than the unshaded one. The overshoot is far larger than the
+    /// rounding the cap absorbs, so it is reported rather than absorbed.
+    fn test_diffuse_shading_reduction_factor_segments_covering_compass_twice(
+        mut external_conditions: ExternalConditions,
+        simulation_time: SimulationTime,
+    ) {
+        // Horizontal element, so no ground reflected component, as in
+        // test_diffuse_shading_reduction_factor_horizontal_many_segments.
+        let diffuse_breakdown = DiffuseBreakdown {
+            sky: 12.0,
+            circumsolar: 0.0,
+            horiz: 0.0,
+            ground_refl: 0.0,
+        };
+        let segments_covering_compass_once: Vec<_> = (0..36)
+            .map(|i| ShadingSegment {
+                start360: Orientation360::new(10.0 * i as f64).unwrap(),
+                end360: Orientation360::new(10.0 * (i + 1) as f64).unwrap(),
+                ..Default::default()
+            })
+            .collect();
+        external_conditions.shading_segments.replace(
+            repeat_n(segments_covering_compass_once, 2)
+                .flatten()
+                .collect(),
+        );
+
+        assert!(external_conditions
+            .diffuse_shading_reduction_factor(
+                diffuse_breakdown,
+                0.0,
+                3.3,
+                2.85,
+                3.3,
+                Orientation360::new(180.).unwrap(),
+                Some(&vec![]),
+                1.0,
+                simulation_time.iter().current_iteration()
+            )
+            .is_err());
     }
 
     #[rstest]
