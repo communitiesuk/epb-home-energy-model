@@ -239,16 +239,17 @@ impl ElectricBattery {
     /// Arguments:
     /// * `energy_flow` - the supply (-ve) or demand (+ve) to/on the electric battery (kWh)
     /// * `charging_from_grid` - True when the battery is charging from the grid in this
-    //                           timestep; the minimum charge rate is then not applied,
-    //                           whether the charge comes from the grid or from on-site
-    //                           generation.
+    ///                          timestep; the minimum charge rate is then not applied,
+    ///                          whether the charge comes from the grid or from on-site
+    ///                          generation.
+    ///
     /// Other variables:
-    /// energy_available_to_charge_battery -- the total energy that could charge/discharge the battery
-    /// including losses from charging efficiency (kWh)
-    /// current_energy_stored_unconstrained -- current energy stored in battery + the total energy that
-    /// would charge/discharge the battery without minimum/maximum
-    /// constraints of the battery (kWh)
-    /// energy_accepted_by_battery -- the total energy the battery is able to supply or charge (kWh)
+    /// * `energy_available_to_charge_battery` - the total energy that could charge/discharge the battery
+    ///                                          including losses from charging efficiency (kWh)
+    /// * `current_energy_stored_unconstrained` - current energy stored in battery + the total energy that
+    ///                                           would charge/discharge the battery without minimum/maximum
+    ///                                           constraints of the battery (kWh)
+    /// * `energy_accepted_by_battery` - the total energy the battery is able to supply or charge (kWh)
     pub(crate) fn charge_discharge_battery(
         &self,
         energy_flow: f64,
