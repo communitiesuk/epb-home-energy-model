@@ -694,7 +694,7 @@ impl DomesticHotWaterDemand {
         // Running heat sources of pre-heated tanks and updating thermal losses, etc.
         for hot_water_source in self.pre_heated_water_sources.values() {
             // Note Python passes None - we are assuming an empty vec is the same behaviour
-            hot_water_source.demand_hot_water(vec![], simtime)?;
+            hot_water_source.demand_hot_water(&[], simtime)?;
         }
 
         let mut hw_energy_demand_at_hot_water_source: IndexMap<ArcStr, f64> = Default::default();
@@ -745,7 +745,7 @@ impl DomesticHotWaterDemand {
 
             hw_energy_output.insert(
                 hws_name.clone(),
-                hws.demand_hot_water(filtered_events.clone(), simtime)?,
+                hws.demand_hot_water(&filtered_events, simtime)?,
             );
 
             // Convert from litres to kWh
@@ -843,7 +843,7 @@ impl DomesticHotWaterDemand {
     fn pipework_losses_and_internal_gains_from_hot_water_events(
         &self,
         hot_water_source_name: &str,
-        usage_events: &Vec<WaterEventResult>,
+        usage_events: &[WaterEventResult],
         internal_air_temperature: f64,
         external_air_temperature: f64,
     ) -> (f64, f64, f64) {
@@ -1052,7 +1052,7 @@ pub mod tests {
 
         fn demand_hot_water(
             &self,
-            usage_events: Vec<WaterEventResult>,
+            usage_events: &[WaterEventResult],
             simtime: Timestep,
         ) -> anyhow::Result<f64> {
             match self {
@@ -1134,7 +1134,7 @@ pub mod tests {
 
         fn demand_hot_water(
             &self,
-            usage_events: Vec<WaterEventResult>,
+            usage_events: &[WaterEventResult],
             _: Timestep,
         ) -> anyhow::Result<f64> {
             Ok(usage_events
@@ -1183,7 +1183,7 @@ pub mod tests {
 
         fn demand_hot_water(
             &self,
-            _usage_events: Vec<WaterEventResult>,
+            _usage_events: &[WaterEventResult],
             _simtime: Timestep,
         ) -> anyhow::Result<f64> {
             Ok(0.) // Python doesn't mock this
@@ -1212,7 +1212,7 @@ pub mod tests {
 
         fn demand_hot_water(
             &self,
-            usage_events: Vec<WaterEventResult>,
+            usage_events: &[WaterEventResult],
             _: Timestep,
         ) -> anyhow::Result<f64> {
             Ok(usage_events

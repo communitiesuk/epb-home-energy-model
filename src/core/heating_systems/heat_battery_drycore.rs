@@ -1019,7 +1019,7 @@ impl HeatBatteryDryCoreServiceWaterDirect {
     /// Process hot water demand directly from dry core heat battery
     pub(crate) fn demand_hot_water(
         &self,
-        usage_events: Option<Vec<WaterEventResult>>,
+        usage_events: Option<&[WaterEventResult]>,
         simtime: Timestep,
     ) -> anyhow::Result<f64> {
         let mut energy_demand = 0.0;
@@ -2743,7 +2743,7 @@ mod tests {
 
         let energy = service
             .demand_hot_water(
-                usage_events.into(),
+                Some(&usage_events),
                 simulation_time.iter().current_iteration(),
             )
             .unwrap();
@@ -3088,7 +3088,7 @@ mod tests {
             }
 
             // DHW demand
-            let usage_events = vec![WaterEventResult {
+            let usage_events = [WaterEventResult {
                 event_result_type: WaterEventResultType::Other,
                 temperature_warm: 40.0,
                 volume_warm: 30.0,
@@ -3096,7 +3096,7 @@ mod tests {
                 event_duration: 0.,
             }];
             let _dhw_energy = dhw_service
-                .demand_hot_water(usage_events.into(), t_it)
+                .demand_hot_water(Some(&usage_events), t_it)
                 .unwrap();
 
             // Space heating demand
@@ -3691,7 +3691,7 @@ mod tests {
 
         // Execute
         let energy = service
-            .demand_hot_water(usage_events.into(), simtime)
+            .demand_hot_water(Some(&usage_events), simtime)
             .unwrap();
 
         // Varify draw_off_water was called with correct volumes
@@ -3713,7 +3713,7 @@ mod tests {
         // Reset and test with single large volume
         volumes_container.write().clear();
 
-        let single_large_event = vec![WaterEventResult {
+        let single_large_event = [WaterEventResult {
             event_result_type: WaterEventResultType::Bath,
             temperature_warm: 40.0,
             volume_warm: 80.0,
@@ -3722,7 +3722,7 @@ mod tests {
         }];
 
         let energy_large = service
-            .demand_hot_water(single_large_event.into(), simtime)
+            .demand_hot_water(Some(&single_large_event), simtime)
             .unwrap();
 
         // For 40L: 10L@15°C + 20L@8°C + 10L@5°C
@@ -3731,7 +3731,7 @@ mod tests {
         // Now test with equivalent volume but as small draws
         volumes_container.write().clear();
 
-        let multiple_small_events = vec![
+        let multiple_small_events = [
             WaterEventResult {
                 event_result_type: WaterEventResultType::Other, // Python uses nonexistent type "Small" here
                 temperature_warm: 40.0,
@@ -3770,7 +3770,7 @@ mod tests {
         ];
 
         let energy_small_batches = service
-            .demand_hot_water(multiple_small_events.into(), simtime)
+            .demand_hot_water(Some(&multiple_small_events), simtime)
             .unwrap();
 
         // Small batches all get 15°C water, so should need less energy than large draw

@@ -6271,7 +6271,7 @@ pub trait HotWaterSourceBehaviour: std::fmt::Debug {
     fn get_cold_water_source(&self) -> WaterSupply;
     fn demand_hot_water(
         &self,
-        usage_events: Vec<WaterEventResult>,
+        usage_events: &[WaterEventResult],
         simtime: Timestep,
     ) -> anyhow::Result<f64>;
     fn get_temp_hot_water(
@@ -6307,7 +6307,7 @@ impl HotWaterSourceBehaviour for HotWaterSource {
 
     fn demand_hot_water(
         &self,
-        usage_events: Vec<WaterEventResult>,
+        usage_events: &[WaterEventResult],
         simtime: Timestep,
     ) -> anyhow::Result<f64> {
         Ok(match self {
@@ -6423,7 +6423,7 @@ impl HotWaterSourceBehaviour for HeatBatteryHotWaterSource {
 
     fn demand_hot_water(
         &self,
-        usage_events: Vec<WaterEventResult>,
+        usage_events: &[WaterEventResult],
         simtime: Timestep,
     ) -> anyhow::Result<f64> {
         match self {

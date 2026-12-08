@@ -62,7 +62,7 @@ impl HeatNetworkServiceWaterDirect {
     /// Demand energy for hot water (in kWh) from the heat network
     pub(crate) fn demand_hot_water(
         &self,
-        usage_events: Vec<WaterEventResult>,
+        usage_events: &[WaterEventResult],
         simtime: Timestep,
     ) -> anyhow::Result<f64> {
         let mut energy_demand = 0.;
@@ -671,7 +671,7 @@ mod tests {
         for (t_idx, t_it) in two_len_simulation_time.iter().enumerate() {
             assert_relative_eq!(
                 heat_network_service_water_direct
-                    .demand_hot_water(usage_events[t_idx].clone(), t_it)
+                    .demand_hot_water(&usage_events[t_idx], t_it)
                     .unwrap(),
                 expected_demand[t_idx],
                 max_relative = 1e-3
@@ -713,7 +713,7 @@ mod tests {
     ) {
         assert_eq!(
             heat_network_service_water_direct
-                .demand_hot_water(vec![], two_len_simulation_time.iter().current_iteration())
+                .demand_hot_water(&[], two_len_simulation_time.iter().current_iteration())
                 .unwrap(),
             0.
         );

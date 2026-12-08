@@ -358,7 +358,7 @@ impl BoilerServiceWaterCombi {
     /// Demand volume from boiler. Currently combi only
     pub fn demand_hot_water(
         &self,
-        usage_events: Vec<WaterEventResult>,
+        usage_events: &[WaterEventResult],
         simtime: Timestep,
     ) -> anyhow::Result<f64> {
         let mut energy_demand = 0.;
@@ -2359,7 +2359,7 @@ mod tests {
             for (idx, t_it) in simulation_time.iter().enumerate() {
                 assert_relative_eq!(
                     boiler_service
-                        .demand_hot_water(usage_events_all_timesteps[idx].clone(), t_it)
+                        .demand_hot_water(&usage_events_all_timesteps[idx], t_it)
                         .unwrap(),
                     [7.66338330142884, 2.268102921416737][idx],
                     max_relative = 1e-6
@@ -2444,7 +2444,7 @@ mod tests {
 
             for (t_idx, simtime) in simulation_time.iter().enumerate() {
                 let result = boiler_service_water
-                    .demand_hot_water(usage_events_all_timesteps[t_idx].clone(), simtime)
+                    .demand_hot_water(&usage_events_all_timesteps[t_idx], simtime)
                     .unwrap();
                 assert_eq!(result, [2.4802718392501553, 0.7505002801681526][t_idx])
             }
@@ -2488,7 +2488,7 @@ mod tests {
 
             for (t_idx, simtime) in simulation_time.iter().enumerate() {
                 let result = boiler_service_water
-                    .demand_hot_water(usage_events_all_timesteps[t_idx].clone(), simtime)
+                    .demand_hot_water(&usage_events_all_timesteps[t_idx], simtime)
                     .unwrap();
                 assert_eq!(result, [2.499349755916822, 0.7695781968348192][t_idx])
             }
@@ -2548,7 +2548,7 @@ mod tests {
             let simtime_iteration = simulation_time.iter().current_iteration();
             // This should trigger the Mixed keep-hot fuel path with boiler firing
             let energy_demand = boiler_service_water
-                .demand_hot_water(usage_events, simtime_iteration)
+                .demand_hot_water(&usage_events, simtime_iteration)
                 .unwrap();
 
             // Call timestep_end to trigger fuel demand calculation
@@ -2614,7 +2614,7 @@ mod tests {
             let simtime_iteration = simulation_time.iter().current_iteration();
             // This should trigger the Mixed keep-hot fuel path with boiler firing
             boiler_service_water
-                .demand_hot_water(usage_events, simtime_iteration)
+                .demand_hot_water(&usage_events, simtime_iteration)
                 .unwrap();
             boiler.write().timestep_end(simtime_iteration).unwrap();
 
@@ -2677,7 +2677,7 @@ mod tests {
 
             let simtime_iteration = simulation_time.iter().current_iteration();
             boiler_service_water
-                .demand_hot_water(usage_events, simtime_iteration)
+                .demand_hot_water(&usage_events, simtime_iteration)
                 .unwrap();
             boiler.write().timestep_end(simtime_iteration).unwrap();
 
@@ -2754,7 +2754,7 @@ mod tests {
             let simtime_iteration = simulation_time.iter().current_iteration();
             // Call demand_hot_water - this should check control.is_on()
             let energy_demand = boiler_service_water
-                .demand_hot_water(usage_events, simtime_iteration)
+                .demand_hot_water(&usage_events, simtime_iteration)
                 .unwrap();
 
             // Verify energy demand
@@ -2767,7 +2767,7 @@ mod tests {
             simulation_time: SimulationTime,
         ) {
             let actual = boiler_service
-                .demand_hot_water(vec![], simulation_time.iter().current_iteration())
+                .demand_hot_water(&[], simulation_time.iter().current_iteration())
                 .unwrap();
             assert_eq!(actual, 0.0);
         }

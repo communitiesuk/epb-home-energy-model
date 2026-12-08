@@ -301,7 +301,7 @@ impl StorageTank {
     /// * `usage_events` -- All draw off events for the timestep
     pub(crate) fn demand_hot_water(
         &self,
-        usage_events: Option<Vec<WaterEventResult>>,
+        usage_events: Option<&[WaterEventResult]>,
         simtime: Timestep,
     ) -> anyhow::Result<f64> {
         let mut q_use_w = 0.;
@@ -318,7 +318,7 @@ impl StorageTank {
         self.temp_average_drawoff
             .store(self.initial_temperature, Ordering::SeqCst);
 
-        for event in usage_events.iter().flatten() {
+        for event in usage_events.into_iter().flatten() {
             // Decision no to include yet the overlapping of events for pipework losses
             // even if applying pipework losses to all events might be overstimating
             // the following overlapping processing could be understimating for multiple
@@ -441,7 +441,7 @@ impl StorageTank {
         }
 
         self.testoutput(
-            usage_events.as_ref().unwrap_or(&vec![]),
+            usage_events.unwrap_or(&[]),
             volume_demanded,
             q_use_w,
             q_unmet_w,
@@ -2020,7 +2020,7 @@ impl SmartHotWaterTank {
     /// * `usage_events` -- All draw off events for the timestep
     pub(crate) fn demand_hot_water(
         &self,
-        usage_events: Option<Vec<WaterEventResult>>,
+        usage_events: Option<&[WaterEventResult]>,
         simtime: Timestep,
     ) -> anyhow::Result<f64> {
         // N.B. implementation from StorageTank but calling SmartHotWaterTank specific methods further down
@@ -2044,7 +2044,7 @@ impl SmartHotWaterTank {
             .temp_average_drawoff
             .store(self.storage_tank.initial_temperature, Ordering::SeqCst);
 
-        for event in usage_events.iter().flatten() {
+        for event in usage_events.into_iter().flatten() {
             let (volume_used, energy_withdrawn, remaining_vols) =
                 self.storage_tank.extract_hot_water(*event, simtime)?;
 
@@ -2154,7 +2154,7 @@ impl SmartHotWaterTank {
         }
 
         self.testoutput(
-            usage_events.as_ref().unwrap_or(&vec![]),
+            usage_events.unwrap_or(&[]),
             volume_demanded,
             q_use_w,
             q_unmet_w,
@@ -3489,7 +3489,7 @@ impl HotWaterSourceBehaviour for HotWaterStorageTank {
 
     fn demand_hot_water(
         &self,
-        usage_events: Vec<WaterEventResult>,
+        usage_events: &[WaterEventResult],
         simtime: Timestep,
     ) -> anyhow::Result<f64> {
         match &self {
@@ -4963,10 +4963,10 @@ mod tests {
 
         // Loop through the timesteps and the associated data pairs using `subTest`
         for (t_idx, t_it) in simulation_time_for_storage_tank.iter().enumerate() {
-            let usage_events = event_data[t_idx].clone();
+            let usage_events = &event_data[t_idx];
 
             storage_tank1
-                .demand_hot_water(usage_events.clone(), t_it)
+                .demand_hot_water(usage_events.as_deref(), t_it)
                 .unwrap();
 
             // Verify the temperatures against expected results
@@ -4995,8 +4995,8 @@ mod tests {
             // Convert usage events based on HW temp of 55 to equivalent 60:
             let mut usage_events2 = vec![];
 
-            if usage_events.is_some() {
-                for event in usage_events.unwrap() {
+            if let Some(usage_events) = usage_events {
+                for event in usage_events {
                     let volume_hot = event.volume_warm
                         * (event.temperature_warm - COLD_WATER_TEMPS[t_idx])
                         / (temp_hot - COLD_WATER_TEMPS[t_idx]);
@@ -5011,7 +5011,7 @@ mod tests {
             }
 
             storage_tank2
-                .demand_hot_water(Some(usage_events2), t_it)
+                .demand_hot_water(Some(&usage_events2), t_it)
                 .unwrap();
 
             let actual_temperatues_2 = storage_tank2.temp_n.read().clone();
@@ -5978,7 +5978,7 @@ mod tests {
         let (storage_tank1, _) = storage_tank1;
         let usage_event = get_usage_event();
         let _ = storage_tank1.demand_hot_water(
-            Some(usage_event),
+            Some(&usage_event),
             simulation_time_for_storage_tank.iter().current_iteration(),
         );
 
@@ -5996,7 +5996,7 @@ mod tests {
         let (storage_tank1, _) = storage_tank1;
         let usage_event = get_usage_event();
         let _ = storage_tank1.demand_hot_water(
-            Some(usage_event),
+            Some(&usage_event),
             simulation_time_for_storage_tank.iter().current_iteration(),
         );
 
@@ -7638,7 +7638,7 @@ mod tests {
             }
 
             let _ = smart_hot_water_tank
-                .demand_hot_water(Some(usage_events1), t_it)
+                .demand_hot_water(Some(&usage_events1), t_it)
                 .unwrap();
 
             let temp_n = smart_hot_water_tank.storage_tank.temp_n.read();
@@ -7682,7 +7682,7 @@ mod tests {
                 }
             }
             let _ = smart_hot_water_tank_2
-                .demand_hot_water(Some(usage_events2.clone()), t_it)
+                .demand_hot_water(Some(&usage_events2), t_it)
                 .unwrap();
 
             let temp_n = smart_hot_water_tank_2.storage_tank.temp_n.read();
@@ -8348,7 +8348,7 @@ mod tests {
 
         for (t_idx, t_it) in simulation_time.iter().enumerate() {
             let usage_events = event_data[t_idx].clone();
-            let _ = storage_tank_solar_thermal.demand_hot_water(usage_events, t_it);
+            let _ = storage_tank_solar_thermal.demand_hot_water(usage_events.as_deref(), t_it);
 
             let actual = storage_tank_solar_thermal
                 .energy_demand_test
