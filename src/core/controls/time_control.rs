@@ -1646,7 +1646,7 @@ impl SmartApplianceControl {
                 // TODO (from Python) communicate with charge control
                 self.battery_states_of_charge[name][idx_24hr].fetch_add(
                     battery.get_energy_stored_accessible(timestep)
-                        * battery.get_discharge_efficiency(timestep),
+                        * battery.get_discharge_efficiency(),
                     Ordering::SeqCst,
                 );
             }
@@ -3292,7 +3292,8 @@ mod tests {
                 false,
                 simulation_time_iterator.step_in_hours(),
                 Arc::new(external_conditions),
-            );
+            )
+            .unwrap();
 
             Arc::new(RwLock::new(
                 EnergySupply::new(

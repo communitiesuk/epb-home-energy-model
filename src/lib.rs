@@ -17,6 +17,7 @@ pub mod read_weather_file;
 pub mod runner;
 pub mod statistics;
 pub mod summing;
+pub mod warnings;
 
 use crate::core::energy_supply::tariff_data::TariffData;
 use crate::core::external_conditions::ExternalConditions;

@@ -4008,7 +4008,7 @@ fn energy_supply_from_input(
                         battery,
                         simulation_time_iterator.step_in_hours(),
                         external_conditions,
-                    )}
+                    ).unwrap()} // TODO: while this will never fail while Error type here is Infallible/never, we need to cascade the warning here
                 }
                 SingleOrMap::Map(batteries) => batteries
                     .into_iter()
@@ -4019,7 +4019,8 @@ fn energy_supply_from_input(
                                 battery,
                                 simulation_time_iterator.step_in_hours(),
                                 external_conditions.clone(),
-                            ),
+                            )
+                            .unwrap(), // TODO: while this will never fail while Error type here is Infallible/never, we need to cascade the warning here
                         )
                     })
                     .collect(),

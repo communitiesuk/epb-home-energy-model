@@ -3,10 +3,20 @@ use crate::core::external_conditions::ExternalConditions;
 use crate::core::simulation_time::Timestep;
 use crate::input::BatteryLocation;
 use crate::input::ElectricBattery as ElectricBatteryInput;
+use crate::warnings::{maybe_warning, ResultWithWarning};
 use approx::relative_eq;
 use atomic_float::AtomicF64;
+use std::convert::Infallible;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+
+// Below this fraction of original capacity, the battery can only store or deliver
+// a negligible amount of energy (state of health reaches exactly 0 at battery_age
+// 25). Warning below this threshold, rather than only
+// at exactly 0, catches both a mistyped battery_age (e.g. 25 instead of 2.5) and a
+// battery that is close enough to end of life to be functionally inert.
+// 10% SoH is an arbitrary threshold, mapping to a battery age of 22.5
+const STATE_OF_HEALTH_LOW_WARNING_THRESHOLD: f64 = 0.1;
 
 /// An object to represent an electric battery system
 #[derive(Debug)]
@@ -58,14 +68,22 @@ impl ElectricBattery {
         grid_exporting_possible: bool,
         simulation_timestep: f64,
         external_conditions: Arc<ExternalConditions>,
-    ) -> Self {
-        let state_of_health = max_of_2(Self::state_of_health_equ(battery_age), 0.);
+    ) -> ResultWithWarning<Self, Infallible, String> {
+        let state_of_health = Self::state_of_health_equ(battery_age).max(0.);
+
+        let warning: Option<String> = (state_of_health < STATE_OF_HEALTH_LOW_WARNING_THRESHOLD).then(
+            || format!(
+                "Battery state of health is {:.1} at battery_age {battery_age} years. It can store and deliver very little or no energy for the rest of the simulation. Check that battery_age is correct.",
+                state_of_health * 100.,
+            )
+        );
+
         // below code, in combination with charge_discharge_efficiency minimum value being 0, is
         // erroneous and leads to NaN error further on (upstream python throws a ZeroDivisionError
         // immediately), reported upstream
         let one_way_battery_efficiency = charge_discharge_efficiency.powf(0.5);
 
-        Self {
+        let elec_battery = Self {
             _capacity: capacity,
             charge_discharge_efficiency,
             minimum_charge_rate,
@@ -82,14 +100,16 @@ impl ElectricBattery {
             // Calculate max capacity based on battery original capacity * state of health
             max_capacity: capacity * state_of_health,
             one_way_battery_efficiency,
-        }
+        };
+
+        maybe_warning(elec_battery, warning)
     }
 
     pub fn from_input(
         input: &ElectricBatteryInput,
         simulation_timestep: f64,
         external_conditions: Arc<ExternalConditions>,
-    ) -> Self {
+    ) -> ResultWithWarning<Self, Infallible, String> {
         let ElectricBatteryInput {
             capacity,
             charge_discharge_efficiency_round_trip,
@@ -153,26 +173,22 @@ impl ElectricBattery {
 
     /// Equation for battery state of health as function of battery age
     /// Based on manufacturer guarantee of 60% remaining capacity after 10 years - i.e. 4% drop per year.
+    /// The data is discharge capacity, so the factor limits how much stored energy can be
+    /// discharged (see __energy_stored_inaccessible); it does not affect efficiency.
     /// Guaranteed performance is probably quite conservative. Seek to refine this in future.
     /// TODO (from Python) Seek less conservative source
     fn state_of_health_equ(battery_age: f64) -> f64 {
         -0.04 * battery_age + 1.
     }
 
-    pub(crate) fn get_charge_efficiency(&self, simtime: Timestep) -> f64 {
-        let air_temp_capacity_factor = self.limit_capacity_due_to_temp(simtime);
-
-        self.one_way_battery_efficiency * self.state_of_health * air_temp_capacity_factor
+    pub(crate) fn get_charge_efficiency(&self) -> f64 {
+        self.one_way_battery_efficiency
     }
 
     /// Return the discharge efficiency of the battery.
     /// The fraction of internal energy that becomes useful terminal output.
-    /// Mirrors get_charge_efficiency: worse SOH or cold temperature reduces
-    /// this value (less energy delivered per kWh of internal depletion).
-    pub(crate) fn get_discharge_efficiency(&self, simtime: Timestep) -> f64 {
-        let air_temp_capacity_factor = self.limit_capacity_due_to_temp(simtime);
-
-        self.one_way_battery_efficiency * self.state_of_health * air_temp_capacity_factor
+    pub(crate) fn get_discharge_efficiency(&self) -> f64 {
+        self.one_way_battery_efficiency
     }
 
     pub(crate) fn is_grid_exporting_possible(&self) -> bool {
@@ -221,8 +237,11 @@ impl ElectricBattery {
     }
 
     /// Arguments:
-    /// energy_flow -- the supply (-ve) or demand (+ve) to/on the electric battery (kWh)
-    /// charging_from_grid        -- Charging from charging_from_grid, not PV.
+    /// * `energy_flow` - the supply (-ve) or demand (+ve) to/on the electric battery (kWh)
+    /// * `charging_from_grid` - True when the battery is charging from the grid in this
+    //                           timestep; the minimum charge rate is then not applied,
+    //                           whether the charge comes from the grid or from on-site
+    //                           generation.
     /// Other variables:
     /// energy_available_to_charge_battery -- the total energy that could charge/discharge the battery
     /// including losses from charging efficiency (kWh)
@@ -233,9 +252,11 @@ impl ElectricBattery {
     pub(crate) fn charge_discharge_battery(
         &self,
         energy_flow: f64,
-        charging_from_grid: bool,
+        charging_from_grid: Option<bool>,
         simtime: Timestep,
     ) -> f64 {
+        let charging_from_grid = charging_from_grid.unwrap_or(false);
+
         let timestep = self.simulation_timestep;
         let total_time_charging_current_timestep = self
             .total_time_charging_current_timestep
@@ -253,13 +274,16 @@ impl ElectricBattery {
             return 0.;
         }
 
+        // A fully degraded battery cannot store or deliver any energy, and its state of
+        // charge is undefined, so exit before using it.
+        if !self.has_usable_capacity() {
+            return 0.;
+        }
+
         let mut max_charge_rate: Option<f64> = None;
 
         // Calculate State of Charge (SoC)
         let state_of_charge = Self::get_state_of_charge(self);
-
-        // Calculate the impact on the battery capacity of air temperature
-        let air_temp_capacity_factor = self.limit_capacity_due_to_temp(simtime);
 
         // Ensure state_of_charge is between 0 and 1
         let state_of_charge = min_of_2(state_of_charge, 1.);
@@ -280,13 +304,7 @@ impl ElectricBattery {
             } else {
                 let (max_charge, max_charge_rate_temp) = self.calculate_max_charge(state_of_charge);
                 max_charge_rate = max_charge_rate_temp;
-                min_of_2(
-                    -energy_flow
-                        * self.one_way_battery_efficiency
-                        * self.state_of_health
-                        * air_temp_capacity_factor,
-                    max_charge,
-                )
+                (-energy_flow * self.one_way_battery_efficiency).min(max_charge)
             }
         } else {
             // Discharging battery
@@ -297,25 +315,23 @@ impl ElectricBattery {
                 self.calculate_max_discharge(state_of_charge)
             };
 
-            // Internal energy depleted = terminal demand / full discharge chain.
-            // Worse SOH or cold temperature → more internal energy consumed per
-            // unit of terminal demand (the battery is less efficient).
-            max_of_2(-energy_flow, max_discharge)
-                / self.one_way_battery_efficiency
-                / self.state_of_health
-                / air_temp_capacity_factor
+            // Internal energy depleted = terminal demand / discharge efficiency
+            (-energy_flow).max(max_discharge) / self.one_way_battery_efficiency
         };
 
         // Charge/discharge the battery by the amount available
         let current_energy_stored_unconstrained =
             self.current_energy_stored.load(Ordering::SeqCst) + energy_available_to_charge_battery;
+
         let prev_energy_stored = self.current_energy_stored.load(Ordering::SeqCst);
-        // Energy stored cannot be > battery capacity or < 0
+        // Energy stored cannot exceed battery capacity, and discharge cannot reach the energy
+        // made inaccessible by cold. If cold has made more inaccessible than is stored,
+        // discharge stops at the current level, rather than the floor raising the level to the
+        // energy made inaccessible.
+        let energy_stored_min = prev_energy_stored.min(self.energy_stored_inaccessible(simtime));
         self.current_energy_stored.store(
-            min_of_2(
-                self.max_capacity,
-                max_of_2(0., current_energy_stored_unconstrained),
-            ),
+            self.max_capacity
+                .min(energy_stored_min.max(current_energy_stored_unconstrained)),
             Ordering::SeqCst,
         );
         let energy_accepted_by_battery =
@@ -326,43 +342,28 @@ impl ElectricBattery {
             // Charging battery
             // Calculate charging time of battery
             let time_charging_current_load = match max_charge_rate {
-                Some(max_charge_rate) if max_charge_rate >= 0. => min_of_2(
-                    energy_accepted_by_battery
-                        / max_charge_rate
-                        / self.one_way_battery_efficiency
-                        / self.state_of_health
-                        / air_temp_capacity_factor,
-                    timestep
-                        - self
-                            .total_time_charging_current_timestep
-                            .load(Ordering::SeqCst),
-                ),
-                // TODO (from Python) some of these adjustment factors are probably adjusting the energy_accepted_by_battery while others are adjusting max_charge_rate,
-                //  and I think it would clearer to calculate adjusted versions of those two variables separately.
+                Some(max_charge_rate) if max_charge_rate >= 0. => {
+                    (energy_accepted_by_battery / max_charge_rate / self.one_way_battery_efficiency)
+                        .min(
+                            timestep
+                                - self
+                                    .total_time_charging_current_timestep
+                                    .load(Ordering::SeqCst),
+                        )
+                }
                 _ => 0.,
             };
 
             self.total_time_charging_current_timestep
                 .fetch_add(time_charging_current_load, Ordering::SeqCst);
 
-            // Convert internal energy to the energy supplied to the battery
-            // by dividing by the full charge efficiency chain, not just
-            // one_way_eff. This ensures callers receive the energy drawn from
-            // the supply (which may be the grid or on-site generation).
-            let charge_efficiency =
-                self.one_way_battery_efficiency * self.state_of_health * air_temp_capacity_factor;
-
-            -energy_accepted_by_battery / charge_efficiency
+            // Convert internal energy to the energy drawn from the supply (which may be the
+            // grid or on-site generation)
+            -energy_accepted_by_battery / self.one_way_battery_efficiency
         } else {
             // Discharging battery
-            // Convert internal energy released to terminal energy delivered.
-            // The full discharge chain mirrors the charge chain: worse SOH or
-            // cold temperature means less useful energy per unit of internal
-            // depletion (symmetric with charging losses).
-            let discharge_efficiency =
-                self.one_way_battery_efficiency * self.state_of_health * air_temp_capacity_factor;
-
-            -energy_accepted_by_battery * discharge_efficiency
+            // Convert internal energy released to terminal energy delivered
+            -energy_accepted_by_battery * self.one_way_battery_efficiency
         }
     }
 
@@ -535,14 +536,25 @@ mod tests {
     }
 
     #[fixture]
-    fn electric_battery(
-        external_conditions: ExternalConditions,
-        simulation_time: SimulationTime,
-    ) -> ElectricBattery {
+    fn electric_battery() -> ElectricBattery {
+        electric_battery_result().unwrap()
+    }
+
+    #[fixture]
+    fn electric_battery_result() -> ResultWithWarning<ElectricBattery, Infallible, String> {
+        create_battery_with_age(3.)
+    }
+
+    fn create_battery_with_age(
+        battery_age: f64,
+    ) -> ResultWithWarning<ElectricBattery, Infallible, String> {
+        let simulation_time = simulation_time();
+        let external_conditions = external_conditions(simulation_time);
+
         ElectricBattery::new(
             2.,
             0.8,
-            3.,
+            battery_age,
             0.001,
             1.5,
             1.5,
@@ -555,28 +567,17 @@ mod tests {
     }
 
     #[rstest]
-    fn test_get_charge_efficiency(
-        electric_battery: ElectricBattery,
-        simulation_time: SimulationTime,
-    ) {
-        let simulation_time = simulation_time.iter().next().unwrap();
-
-        assert_relative_eq!(
-            electric_battery.get_charge_efficiency(simulation_time),
-            0.6687167004967052
-        );
+    fn test_get_charge_efficiency(electric_battery: ElectricBattery) {
+        // One-way efficiency 0.8 ** 0.5
+        assert_relative_eq!(electric_battery.get_charge_efficiency(), 0.8944271909999159);
     }
 
     #[rstest]
-    fn test_get_discharge_efficiency(
-        electric_battery: ElectricBattery,
-        simulation_time: SimulationTime,
-    ) {
-        let simulation_time = simulation_time.iter().next().unwrap();
-
+    fn test_get_discharge_efficiency(electric_battery: ElectricBattery) {
+        // One-way efficiency 0.8 ** 0.5
         assert_relative_eq!(
-            electric_battery.get_discharge_efficiency(simulation_time),
-            0.6687167004967052
+            electric_battery.get_discharge_efficiency(),
+            0.8944271909999159
         );
     }
 
@@ -588,6 +589,82 @@ mod tests {
     #[rstest]
     fn test_get_max_capacity(electric_battery: ElectricBattery) {
         assert_relative_eq!(electric_battery.get_max_capacity(), 1.76);
+    }
+
+    #[rstest]
+    /// Test that constructing a battery well above the low state-of-health
+    /// threshold (battery_age 3, state of health 0.88) does not warn.
+    fn test_init_no_warning_for_healthy_battery() {
+        assert!(create_battery_with_age(3.).is_ok_with_no_warning());
+    }
+
+    #[rstest]
+    /// Test that constructing a battery whose state of health falls below
+    /// STATE_OF_HEALTH_LOW_WARNING_THRESHOLD (battery_age 22.6, state of health
+    /// 0.096) warns, even though it is not fully degraded (state of health is
+    /// not exactly 0).
+    fn test_init_warns_below_low_state_of_health_threshold() {
+        assert!(create_battery_with_age(22.6).is_ok_with_warning());
+    }
+
+    #[rstest]
+    /// Test that a battery just above STATE_OF_HEALTH_LOW_WARNING_THRESHOLD
+    /// (battery_age 22.4, state of health 0.104) does not warn.
+    fn test_init_no_warning_just_above_low_state_of_health_threshold() {
+        assert!(create_battery_with_age(22.4).is_ok_with_no_warning());
+    }
+
+    #[rstest]
+    /// Test that a fully degraded battery (state of health 0 at battery_age
+    /// 25) still warns, since it is also below the low state-of-health
+    /// threshold.
+    fn test_init_warns_for_fully_degraded_battery() {
+        assert!(create_battery_with_age(25.).is_ok_with_warning());
+    }
+
+    #[rstest]
+    /// Test that has_usable_capacity reflects whether state of health is above
+    /// zero, and is consistent for a healthy battery, one fully degraded by age
+    /// (battery_age 25), and one aged well beyond that point.
+    fn test_has_usable_capacity(electric_battery: ElectricBattery) {
+        assert!(electric_battery.has_usable_capacity());
+        assert!(!create_battery_with_age(25.).unwrap().has_usable_capacity());
+        assert!(!create_battery_with_age(100.).unwrap().has_usable_capacity());
+    }
+
+    #[rstest]
+    /// Test that get_state_of_charge returns 0 rather than dividing by zero when
+    /// the battery is fully degraded (state of health 0 at battery_age 25, so max
+    /// capacity is 0).
+    fn test_get_state_of_charge_zero_max_capacity() {
+        let battery = create_battery_with_age(25.).unwrap();
+        assert_eq!(battery.get_max_capacity(), 0.);
+        assert_eq!(battery.get_state_of_charge(), 0.);
+    }
+
+    #[rstest]
+    /// Test that charge_discharge_battery returns 0 for both charging and
+    /// discharging, rather than dividing by zero, when the battery is fully
+    /// degraded (state of health 0 at battery_age 25).
+    fn test_charge_discharge_battery_zero_state_of_health(simulation_time: SimulationTime) {
+        let timestep = simulation_time.iter().next().unwrap();
+
+        let battery = create_battery_with_age(25.).unwrap();
+        assert_eq!(battery.charge_discharge_battery(-1., None, timestep), 0.);
+        assert_eq!(battery.charge_discharge_battery(1., None, timestep), 0.);
+    }
+
+    #[rstest]
+    /// Test that a battery_age beyond the point where the state-of-health
+    /// equation would go negative is still clamped to 0 and handled without error.
+    fn test_charge_discharge_battery_beyond_zero_state_of_health(simulation_time: SimulationTime) {
+        let timestep = simulation_time.iter().next().unwrap();
+
+        let battery = create_battery_with_age(100.).unwrap();
+        assert_eq!(battery.get_max_capacity(), 0.);
+        assert_eq!(battery.get_state_of_charge(), 0.);
+        assert_eq!(battery.charge_discharge_battery(-1., None, timestep), 0.);
+        assert_eq!(battery.charge_discharge_battery(1., None, timestep), 0.);
     }
 
     #[rstest]
@@ -641,31 +718,78 @@ mod tests {
         simulation_time: SimulationTime,
     ) {
         let simulation_time = simulation_time.iter().next().unwrap();
-        // Supply to battery exceeds limit (return is energy consumed from supply)
+        // Supply to battery exceeds limit (return is energy consumed from supply). The 1.5 kWh
+        // maximum charge is accepted, drawing 1.5 / 0.8 ** 0.5 = 1.6770509831 kWh from supply.
         assert_relative_eq!(
-            electric_battery.charge_discharge_battery(-1_000., false, simulation_time),
-            -2.2431023464582824,
+            electric_battery.charge_discharge_battery(-1_000., None, simulation_time),
+            -1.6770509831248424,
             max_relative = 1e-7
         );
-        // Demand on battery exceeds limit — battery fully depleted, delivers
-        // less than demanded due to SOH and temperature losses.
+        // Demand on battery exceeds limit. At 0 °C the temperature factor is 0.8496, so
+        // (1 - 0.8496) * 1.76 = 0.264704 kWh is inaccessible and discharge stops there,
+        // delivering (1.5 - 0.264704) * 0.8 ** 0.5 = 1.1048823313 kWh.
         assert_relative_eq!(
-            electric_battery.charge_discharge_battery(1_000., false, simulation_time),
-            1.0030750507450577,
+            electric_battery.charge_discharge_battery(1_000., None, simulation_time),
+            1.104882331333432,
             max_relative = 1e-7
         );
         // Normal charge (no more charging time available in timestep)
         assert_relative_eq!(
-            electric_battery.charge_discharge_battery(-0.2, false, simulation_time),
+            electric_battery.charge_discharge_battery(-0.2, None, simulation_time),
             0.,
             max_relative = 1e-7
         );
-        // Discharge from empty battery — nothing to deliver
+        // Discharge with only inaccessible energy stored - nothing to deliver
         assert_relative_eq!(
-            electric_battery.charge_discharge_battery(0.1, false, simulation_time),
+            electric_battery.charge_discharge_battery(0.1, None, simulation_time),
             0.,
             max_relative = 1e-7
         );
+    }
+
+    #[rstest]
+    /// Test that energy made inaccessible by cold is retained, not lost, and can be
+    /// discharged once the battery is warm.
+    fn test_cold_energy_inaccessible_until_warm(
+        electric_battery: ElectricBattery,
+        simulation_time: SimulationTime,
+    ) {
+        for (t_idx, t_it) in simulation_time.iter().enumerate() {
+            if t_idx == 0 {
+                // Charged to the 1.5 kWh maximum at 0 °C, where (1 - 0.8496) * 1.76 = 0.264704 kWh
+                // is inaccessible: 1.5 - 0.264704 = 1.235296 kWh can be discharged
+                electric_battery.charge_discharge_battery(-10., None, t_it);
+                assert_eq!(
+                    electric_battery.get_energy_stored_accessible(t_it),
+                    1.235296
+                );
+                // Discharged down to the floor, nothing more can be discharged, and the 0.264704
+                // kWh below it is still stored
+                electric_battery.charge_discharge_battery(10., None, t_it);
+                assert_eq!(electric_battery.get_energy_stored_accessible(t_it), 0.0);
+                assert_relative_eq!(
+                    electric_battery.get_state_of_charge(),
+                    0.264704 / 1.76,
+                    max_relative = 1e-7
+                );
+            }
+            if t_idx == 7 {
+                // At 20 °C the temperature factor is 1, so the 0.264704 kWh still stored is all
+                // accessible, and 0.264704 * 0.8 ** 0.5 = 0.2367584552 kWh is delivered
+                assert_relative_eq!(
+                    electric_battery.get_energy_stored_accessible(t_it),
+                    0.264704,
+                    max_relative = 1e-7
+                );
+                assert_relative_eq!(
+                    electric_battery.charge_discharge_battery(10., None, t_it),
+                    0.23675845516644167,
+                    max_relative = 1e-7
+                );
+                assert_eq!(electric_battery.get_state_of_charge(), 0.0);
+            }
+            electric_battery.timestep_end();
+        }
     }
 
     #[rstest]
@@ -677,10 +801,10 @@ mod tests {
         let simulation_time = simulation_time.iter().next().unwrap();
         let mut electric_battery = electric_battery;
         electric_battery.minimum_charge_rate = 20.;
-        electric_battery.charge_discharge_battery(-10., false, simulation_time);
+        electric_battery.charge_discharge_battery(-10., None, simulation_time);
 
         assert_eq!(
-            electric_battery.charge_discharge_battery(10., false, simulation_time),
+            electric_battery.charge_discharge_battery(10., None, simulation_time),
             0.
         );
     }
@@ -691,10 +815,10 @@ mod tests {
         simulation_time: SimulationTime,
     ) {
         let simulation_time = simulation_time.iter().next().unwrap();
-        electric_battery.charge_discharge_battery(-10., true, simulation_time);
+        electric_battery.charge_discharge_battery(-10., true.into(), simulation_time);
 
         assert_relative_eq!(
-            electric_battery.charge_discharge_battery(10., true, simulation_time),
+            electric_battery.charge_discharge_battery(10., true.into(), simulation_time),
             0.,
         );
     }
@@ -705,11 +829,13 @@ mod tests {
         simulation_time: SimulationTime,
     ) {
         let simulation_time = simulation_time.iter().next().unwrap();
-        electric_battery.charge_discharge_battery(-10., false, simulation_time);
+        electric_battery.charge_discharge_battery(-10., false.into(), simulation_time);
 
+        // Discharges from 1.5 kWh down to the 0.264704 kWh made inaccessible by cold at 0 °C:
+        // (1.5 - 0.264704) * 0.8 ** 0.5 = 0.2367584552 kWh is delivered
         assert_relative_eq!(
-            electric_battery.charge_discharge_battery(10., false, simulation_time),
-            1.0030750507450577,
+            electric_battery.charge_discharge_battery(10., false.into(), simulation_time),
+            1.104882331333432,
         );
     }
 
@@ -719,7 +845,7 @@ mod tests {
         simulation_time: SimulationTime,
     ) {
         let simulation_time = simulation_time.iter().next().unwrap();
-        electric_battery.charge_discharge_battery(1., false, simulation_time);
+        electric_battery.charge_discharge_battery(1., None, simulation_time);
 
         assert_relative_eq!(
             electric_battery
@@ -728,7 +854,7 @@ mod tests {
             0.,
         );
 
-        electric_battery.charge_discharge_battery(-1., false, simulation_time);
+        electric_battery.charge_discharge_battery(-1., None, simulation_time);
 
         assert_relative_eq!(
             electric_battery
@@ -737,7 +863,7 @@ mod tests {
             2. / 3.
         );
 
-        electric_battery.charge_discharge_battery(1., false, simulation_time);
+        electric_battery.charge_discharge_battery(1., None, simulation_time);
 
         assert_relative_eq!(
             electric_battery
@@ -755,7 +881,7 @@ mod tests {
         let simulation_time = simulation_time.iter().next().unwrap();
         let mut electric_battery = electric_battery;
         electric_battery.minimum_charge_rate = 20.;
-        electric_battery.charge_discharge_battery(1., false, simulation_time);
+        electric_battery.charge_discharge_battery(1., None, simulation_time);
 
         assert_relative_eq!(
             electric_battery
@@ -764,7 +890,7 @@ mod tests {
             0.
         );
 
-        electric_battery.charge_discharge_battery(-1., false, simulation_time);
+        electric_battery.charge_discharge_battery(-1., None, simulation_time);
 
         assert_relative_eq!(
             electric_battery
@@ -773,7 +899,7 @@ mod tests {
             0.
         );
 
-        electric_battery.charge_discharge_battery(1., false, simulation_time);
+        electric_battery.charge_discharge_battery(1., None, simulation_time);
 
         assert_relative_eq!(
             electric_battery
