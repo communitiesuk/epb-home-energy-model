@@ -75,7 +75,7 @@ use crate::core::space_heat_demand::zone::{
     HeatBalanceNodeType, Zone, ZoneTempInternalAir,
 };
 use crate::core::units::{
-    kelvin_to_celsius, Orientation360, DAYS_PER_YEAR, HOURS_PER_DAY, MILLIMETRES_IN_METRE,
+    kelvin_to_celsius_const, Orientation360, DAYS_PER_YEAR, HOURS_PER_DAY, MILLIMETRES_IN_METRE,
     SECONDS_PER_HOUR, WATTS_PER_KILOWATT,
 };
 use crate::core::water_heat_demand::cold_water_source::ColdWaterSource;
@@ -149,13 +149,36 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use thiserror::Error;
 
-/// As of adopting Rust 1.82 as an MSRV we'll be able to declare this using constants as it supports floating-point arithmetic at compile time
-fn temp_setpnt_heat_none() -> f64 {
-    kelvin_to_celsius(0.0).expect("Not below absolute zero")
-}
+const TEMP_SETPNT_HEAT_NONE: f64 = kelvin_to_celsius_const(0.0);
+const TEMP_SETPNT_COOL_NONE: f64 = kelvin_to_celsius_const(1.4e32);
 
-fn temp_setpnt_cool_none() -> f64 {
-    kelvin_to_celsius(1.4e32).expect("Not below absolute zero")
+/// Count unmet demand only where it rises from one timestep to the next.
+///
+/// While a shortfall persists, the demand still needed to reach setpoint is recorded again
+/// in every timestep it lasts, so summing the series counts the same deficit repeatedly and
+/// the total grows as the timestep shortens. Counting only the rises removes that
+/// repetition: a fall means the zone has moved back toward setpoint, so the deficit already
+/// counted covers it and nothing further is attributable to that timestep.
+///
+/// The result is a lower bound on the energy needed to hold the setpoint rather than a
+/// measure of it. A shortfall that persists without deepening contributes nothing to the
+/// incremental unmet demand after the timestep it began in, while holding the setpoint would
+/// call for energy in each of those timesteps. How far the result falls below the energy
+/// needed to hold the setpoint depends on how long shortfalls last, so the two are not
+/// related by a fixed factor.
+///
+/// The value before the first timestep is taken as zero, so a shortfall in the first
+/// timestep is counted in full. Zone node temperatures are converged at the setpoint before
+/// the run begins, so no earlier deficit exists for it to be measured against.
+fn demand_unmet_incremental(demand_unmet: &[f64]) -> Vec<f64> {
+    let mut demand_unmet_prev = 0.0;
+    let mut demand_unmet_incremental = Vec::with_capacity(demand_unmet.len());
+    for demand in demand_unmet {
+        demand_unmet_incremental.push(0.0f64.max(*demand - demand_unmet_prev));
+        demand_unmet_prev = *demand;
+    }
+
+    demand_unmet_incremental
 }
 
 // used for calculations re internal gains from pipework
@@ -987,6 +1010,7 @@ pub struct Corpus {
     pub(crate) space_cool_systems: IndexMap<ArcStr, AirConditioning>,
     pub(crate) on_site_generation: IndexMap<ArcStr, PhotovoltaicSystem>,
     pub(crate) diverters: Vec<Arc<RwLock<PVDiverter>>>,
+    control_setpoint_system: IndexMap<ArcStr, ControlSetPoint>,
     required_vent_data: Option<RequiredVentData>,
     energy_supply_conn_names_for_hot_water_source: IndexMap<ArcStr, Vec<ArcStr>>,
     energy_supply_conn_names_for_space_heat_systems: IndexMap<ArcStr, ArcStr>,
@@ -1182,6 +1206,30 @@ impl Corpus {
             energy_supplies[UNMET_DEMAND_SUPPLY_NAME].clone(),
             &zone_processing_order,
         );
+
+        // The setpoint control each space heating and cooling system follows, by system name, so
+        // that unmet demand can be measured against the setpoint the schedule requires rather than
+        // the one the system aims at, which advanced start moves early
+        let mut control_setpoint_system: IndexMap<ArcStr, ControlSetPoint> = Default::default();
+        // iterating space_heat_system and space_cool_system in turn as iteration of both would be
+        // heterogenous
+        for (name, data) in input.space_heat_system.iter().flatten() {
+            let ctrl = controls
+                .get_with_string(data.control())
+                .ok_or_else(|| BuildError::BadControlReference(data.control().to_string()))?;
+            if let Some(ctrl) = Option::<ControlSetPoint>::from(ctrl) {
+                control_setpoint_system.insert(name.clone(), ctrl);
+            }
+        }
+        for (name, data) in input.space_cool_system.iter().flatten() {
+            let ctrl = controls
+                .get_with_string(data.control())
+                .ok_or_else(|| BuildError::BadControlReference(data.control().to_string()))?;
+            if let Some(ctrl) = Option::<ControlSetPoint>::from(ctrl) {
+                control_setpoint_system.insert(name.clone(), ctrl);
+            }
+        }
+
         let total_floor_area = zones
             .values()
             .map(|zone| zone.area())
@@ -1671,6 +1719,7 @@ impl Corpus {
             space_cool_systems,
             on_site_generation,
             diverters,
+            control_setpoint_system,
             required_vent_data,
             energy_supply_conn_names_for_hot_water_source,
             energy_supply_conn_names_for_space_heat_systems,
@@ -1863,7 +1912,7 @@ impl Corpus {
             match h_name {
                 h_name if h_name.is_empty() => {
                     frac_convective_heat.insert(h_name.into(), 1.0);
-                    temp_setpnt_heat.insert(h_name.into(), temp_setpnt_heat_none());
+                    temp_setpnt_heat.insert(h_name.into(), TEMP_SETPNT_HEAT_NONE);
                 }
                 h_name => {
                     let space_heat_system = self.space_heat_systems.get(h_name).unwrap().lock();
@@ -1873,7 +1922,7 @@ impl Corpus {
                         h_name.into(),
                         space_heat_system
                             .temp_setpnt(simtime)
-                            .unwrap_or_else(temp_setpnt_heat_none),
+                            .unwrap_or(TEMP_SETPNT_HEAT_NONE),
                     );
                 }
             }
@@ -1883,7 +1932,7 @@ impl Corpus {
             match c_name {
                 c_name if c_name.is_empty() => {
                     frac_convective_cool.insert(c_name.clone(), 1.0);
-                    temp_setpnt_cool.insert(c_name.clone(), temp_setpnt_cool_none());
+                    temp_setpnt_cool.insert(c_name.clone(), TEMP_SETPNT_COOL_NONE);
                 }
                 c_name => {
                     let space_cool_system = self.space_cool_systems.get(c_name).unwrap();
@@ -1893,7 +1942,7 @@ impl Corpus {
                         c_name.clone(),
                         space_cool_system
                             .temp_setpnt(simtime)
-                            .unwrap_or_else(temp_setpnt_cool_none),
+                            .unwrap_or(TEMP_SETPNT_COOL_NONE),
                     );
                 }
             }
@@ -2167,6 +2216,8 @@ impl Corpus {
         let mut operative_temp: IndexMap<ArcStr, f64> = Default::default();
         let mut space_heat_demand_zone: IndexMap<ArcStr, f64> = Default::default();
         let mut space_cool_demand_zone: IndexMap<ArcStr, f64> = Default::default();
+        let mut space_heat_demand_unmet_zone: IndexMap<ArcStr, f64> = Default::default();
+        let mut space_cool_demand_unmet_zone: IndexMap<ArcStr, f64> = Default::default();
         let mut space_heat_provided_system: IndexMap<ArcStr, f64> = Default::default();
         let mut space_cool_provided_system: IndexMap<ArcStr, f64> = Default::default();
         let mut heat_balance_map: IndexMap<ArcStr, Option<HeatBalance>> = Default::default();
@@ -2567,26 +2618,29 @@ impl Corpus {
                 );
             }
             // Calculate unmet demand
-            self.unmet_demand(
-                delta_t_h,
-                temp_ext_air,
-                z_name,
-                zone,
-                gains_internal_zone[z_name],
-                gains_solar_zone[z_name],
-                &temp_setpnt_heat_zone_system[z_name],
-                &temp_setpnt_cool_zone_system[z_name],
-                &frac_convective_heat_zone_system[z_name],
-                &frac_convective_cool_zone_system[z_name],
-                &h_name_list_sorted_zone[z_name],
-                &c_name_list_sorted_zone[z_name],
-                &hc_output_convective,
-                &hc_output_radiative,
-                ach_windows_open,
-                ach_target,
-                avg_air_supply_temp,
-                simtime,
-            )?;
+            let (space_heat_demand_unmet_zone_current, space_cool_demand_unmet_zone_current) = self
+                .unmet_demand(
+                    delta_t_h,
+                    temp_ext_air,
+                    z_name,
+                    zone,
+                    gains_internal_zone[z_name],
+                    gains_solar_zone[z_name],
+                    &frac_convective_heat_zone_system[z_name],
+                    &frac_convective_cool_zone_system[z_name],
+                    &h_name_list_sorted_zone[z_name],
+                    &c_name_list_sorted_zone[z_name],
+                    &hc_output_convective,
+                    &hc_output_radiative,
+                    ach_windows_open,
+                    ach_target,
+                    avg_air_supply_temp,
+                    simtime,
+                )?;
+            space_heat_demand_unmet_zone
+                .insert(z_name.into(), space_heat_demand_unmet_zone_current);
+            space_cool_demand_unmet_zone
+                .insert(z_name.into(), space_cool_demand_unmet_zone_current);
 
             // Sum heating gains (+ve) and cooling gains (-ve) and convert from kWh to W
             let hc_output_convective_total = hc_output_convective
@@ -2658,6 +2712,8 @@ impl Corpus {
             internal_air_temp,
             space_heat_demand_zone,
             space_cool_demand_zone,
+            space_heat_demand_unmet_zone,
+            space_cool_demand_unmet_zone,
             space_heat_provided_system,
             space_cool_provided_system,
             internal_gains_ductwork,
@@ -2694,7 +2750,7 @@ impl Corpus {
         Ok(hc_name_highest_req)
     }
 
-    /// Calculate how much space heating / cooling demand is unmet
+    /// Calculate how much space heating / cooling demand is unmet.
     ///
     /// The unmet demand is the heating/cooling still required to reach
     /// setpoint after the actual output of all heating and cooling systems
@@ -2710,11 +2766,12 @@ impl Corpus {
     ///
     /// Demand is only considered unmet within the required heating/cooling
     /// period, which excludes times when a system is on only due to setback or
-    /// advanced start. The recomputed demand uses the setpoint and convective
-    /// fraction of the highest-priority system that is in its required period;
-    /// where systems have different required periods, lower-priority systems in
-    /// their required period are ignored in favour of that highest-priority
-    /// one.
+    /// advanced start. The recomputed demand uses the convective fraction of
+    /// the highest-priority system that is in its required period, and the
+    /// setpoint its schedule requires, without any change advanced start makes
+    /// ahead of it; where systems have different required periods,
+    /// lower-priority systems in their required period are ignored in favour of
+    /// that highest-priority one.
     fn unmet_demand(
         &self,
         delta_t_h: f64,
@@ -2723,8 +2780,6 @@ impl Corpus {
         zone: &Zone,
         gains_internal: f64,
         gains_solar: f64,
-        temp_setpnt_heat_system: &IndexMap<ArcStr, f64>,
-        temp_setpnt_cool_system: &IndexMap<ArcStr, f64>,
         frac_convective_heat_system: &IndexMap<ArcStr, f64>,
         frac_convective_cool_system: &IndexMap<ArcStr, f64>,
         h_name_list_sorted: &[ArcStr],
@@ -2734,48 +2789,49 @@ impl Corpus {
         ach_max: f64,
         ach_target: f64,
         avg_air_supply_temp: f64,
-        simtime: Timestep,
-    ) -> anyhow::Result<()> {
+        timestep: Timestep,
+    ) -> anyhow::Result<(f64, f64)> {
         // Determine highest-priority system that is in its required heating
         // or cooling period (and not just the setback period)
         let h_name_highest_req = self.highest_priority_required_system(
             h_name_list_sorted,
             SpaceHeatCoolSystems::Heat(&self.space_heat_systems),
-            simtime,
+            timestep,
         )?;
         let c_name_highest_req = self.highest_priority_required_system(
             c_name_list_sorted,
             SpaceHeatCoolSystems::Cool(&self.space_cool_systems),
-            simtime,
+            timestep,
         )?;
 
         // If no heating or cooling system is in its required period, no demand
         // can be unmet
         if h_name_highest_req.is_none() && c_name_highest_req.is_none() {
-            return Ok(());
+            return Ok((0.0, 0.0));
         }
 
-        // Use the setpoint and convective fraction of the highest-priority
-        // system that is in its required period. Where there is no such system
-        // on the heating (or cooling) side, use a setpoint that produces no
-        // demand on that side, so its convective fraction is immaterial.
+        // Use the required setpoint and convective fraction of the
+        // highest-priority system that is in its required period. Where there
+        // is no such system on the heating (or cooling) side, use a setpoint
+        // that produces no demand on that side, so its convective fraction is
+        // immaterial.
         let (frac_convective_heat, temp_setpnt_heat) =
             if let Some(h_name_highest_req) = &h_name_highest_req {
                 (
                     frac_convective_heat_system[h_name_highest_req],
-                    temp_setpnt_heat_system[h_name_highest_req],
+                    self.control_setpoint_system[h_name_highest_req].setpnt_required(timestep),
                 )
             } else {
-                (1.0, temp_setpnt_heat_none())
+                (1.0, TEMP_SETPNT_HEAT_NONE.into())
             };
         let (frac_convective_cool, temp_setpnt_cool) =
             if let Some(c_name_highest_req) = &c_name_highest_req {
                 (
                     frac_convective_cool_system[c_name_highest_req],
-                    temp_setpnt_cool_system[c_name_highest_req],
+                    self.control_setpoint_system[c_name_highest_req].setpnt_required(timestep),
                 )
             } else {
-                (1.0, temp_setpnt_cool_none())
+                (1.0, TEMP_SETPNT_COOL_NONE.into())
             };
 
         // Combined convective and radiative output of all heating and cooling
@@ -2791,25 +2847,38 @@ impl Corpus {
             gains_solar,
             frac_convective_heat,
             frac_convective_cool,
-            temp_setpnt_heat,
-            temp_setpnt_cool,
+            temp_setpnt_heat.ok_or_else(|| {
+                anyhow!(
+                    "Control did not have heating setpoint available in timestep {}",
+                    timestep.index
+                )
+            })?,
+            temp_setpnt_cool.ok_or_else(|| {
+                anyhow!(
+                    "Control did not have cooling setpoint available in timestep {}",
+                    timestep.index
+                )
+            })?,
             avg_air_supply_temp,
             gains_heat_cool_convective.into(),
             gains_heat_cool_radiative.into(),
             AirChangesPerHourArgument::from_ach_target_windows_open(ach_target, ach_max),
-            simtime,
+            timestep,
         )?;
 
         // space_heat_cool_demand returns cooling demand as a negative value, so
-        // subtracting it adds the unmet cooling magnitude. Only one of the two
-        // is ever non-zero for a given timestep.
-        let unmet_demand = unmet_demand_heat - unmet_demand_cool;
+        // negating it gives the unmet cooling magnitude. Only one of the two is
+        // ever non-zero for a given timestep, so their sum is the combined
+        // figure reported against the zone.
+        let unmet_demand_cool_mag = -unmet_demand_cool;
+        let unmet_demand = unmet_demand_heat + unmet_demand_cool_mag;
+
         if unmet_demand > 0.0 {
             self.energy_supply_conn_unmet_demand_zone[z_name]
-                .demand_energy(unmet_demand, simtime.index)?;
+                .demand_energy(unmet_demand, timestep.index)?;
         }
 
-        Ok(())
+        Ok((unmet_demand_heat, unmet_demand_cool_mag))
     }
 
     pub fn run(&self) -> anyhow::Result<Output> {
@@ -2823,6 +2892,8 @@ impl Corpus {
         let mut internal_air_temp_dict: IndexMap<ArcStr, Vec<f64>> = Default::default();
         let mut space_heat_demand_dict: IndexMap<ArcStr, Vec<f64>> = Default::default();
         let mut space_cool_demand_dict: IndexMap<ArcStr, Vec<f64>> = Default::default();
+        let mut space_heat_demand_unmet_dict: IndexMap<ArcStr, Vec<f64>> = Default::default();
+        let mut space_cool_demand_unmet_dict: IndexMap<ArcStr, Vec<f64>> = Default::default();
         let mut space_heat_provided_dict: IndexMap<Option<ArcStr>, Vec<f64>> = Default::default();
         let mut space_cool_provided_dict: IndexMap<Option<ArcStr>, Vec<f64>> = Default::default();
         let mut zone_list: Vec<ArcStr> = Default::default();
@@ -2850,6 +2921,8 @@ impl Corpus {
             internal_air_temp_dict.insert(z_name.clone(), vec_capacity());
             space_heat_demand_dict.insert(z_name.clone(), vec_capacity());
             space_cool_demand_dict.insert(z_name.clone(), vec_capacity());
+            space_heat_demand_unmet_dict.insert(z_name.clone(), vec_capacity());
+            space_cool_demand_unmet_dict.insert(z_name.clone(), vec_capacity());
             zone_list.push(z_name.clone());
             for (node_type, heat_balance_value) in heat_balance_all_dict.iter_mut() {
                 heat_balance_value.insert(
@@ -3000,6 +3073,8 @@ impl Corpus {
                 internal_air_temp,
                 space_heat_demand_zone,
                 space_cool_demand_zone,
+                space_heat_demand_unmet_zone,
+                space_cool_demand_unmet_zone,
                 space_heat_provided_system: space_heat_provided,
                 space_cool_provided_system: space_cool_provided,
                 internal_gains_ductwork: ductwork_gains,
@@ -3051,6 +3126,20 @@ impl Corpus {
 
             for (z_name, demand) in space_cool_demand_zone {
                 space_cool_demand_dict
+                    .get_mut(&z_name)
+                    .unwrap()
+                    .push(demand);
+            }
+
+            for (z_name, demand) in space_heat_demand_unmet_zone {
+                space_heat_demand_unmet_dict
+                    .get_mut(&z_name)
+                    .unwrap()
+                    .push(demand);
+            }
+
+            for (z_name, demand) in space_cool_demand_unmet_zone {
+                space_cool_demand_unmet_dict
                     .get_mut(&z_name)
                     .unwrap()
                     .push(demand);
@@ -3310,6 +3399,29 @@ impl Corpus {
             None,
         );
 
+        // Calculated per zone and separately for heating and cooling. Summing unmet demand
+        // across zones, or heating and cooling together, before taking the rises would let
+        // one zone's recovery, or a switch between heating and cooling, cancel a rise
+        // elsewhere that is a shortfall in its own right.
+        // Hot water unmet demand is not included. It is recorded per event, the whole event
+        // at a time, so consecutive values are separate failed events rather than a
+        // persisting deficit, and there is no repetition to remove.
+
+        let space_heat_demand_unmet_incremental_dict: IndexMap<ArcStr, Vec<f64>> =
+            space_heat_demand_unmet_dict
+                .iter()
+                .map(|(z_name, demand_unmet)| {
+                    (z_name.clone(), demand_unmet_incremental(demand_unmet))
+                })
+                .collect();
+        let space_cool_demand_unmet_incremental_dict: IndexMap<ArcStr, Vec<f64>> =
+            space_cool_demand_unmet_dict
+                .iter()
+                .map(|(z_name, demand_unmet)| {
+                    (z_name.clone(), demand_unmet_incremental(demand_unmet))
+                })
+                .collect();
+
         let output_zone_data = OutputZoneData {
             internal_gains: gains_internal_dict,
             solar_gains: gains_solar_dict,
@@ -3317,10 +3429,10 @@ impl Corpus {
             internal_air_temp: internal_air_temp_dict,
             space_heat_demand: space_heat_demand_dict,
             space_cool_demand: space_cool_demand_dict,
-            space_heat_demand_unmet: Default::default(), // TODO 1.0.0a10 get actual values
-            space_cool_demand_unmet: Default::default(), // TODO 1.0.0a10 get actual values
-            space_heat_demand_unmet_incremental: Default::default(), // TODO 1.0.0a10 get actual values
-            space_cool_demand_unmet_incremental: Default::default(), // TODO 1.0.0a10 get actual values
+            space_heat_demand_unmet: space_heat_demand_unmet_dict,
+            space_cool_demand_unmet: space_cool_demand_unmet_dict,
+            space_heat_demand_unmet_incremental: space_heat_demand_unmet_incremental_dict,
+            space_cool_demand_unmet_incremental: space_cool_demand_unmet_incremental_dict,
         };
 
         let output_core = OutputCore {
@@ -3737,16 +3849,29 @@ impl Corpus {
 
         let space_heat_demand_total =
             precise_sum(output_core.zone_data.space_heat_demand.values().flatten());
-
         let space_cool_demand_total =
             precise_sum(output_core.zone_data.space_cool_demand.values().flatten());
+        let space_heat_demand_unmet_incremental_total = precise_sum(
+            output_core
+                .zone_data
+                .space_heat_demand_unmet_incremental
+                .values()
+                .flatten(),
+        );
+        let space_cool_demand_unmet_incremental_total = precise_sum(
+            output_core
+                .zone_data
+                .space_cool_demand_unmet_incremental
+                .values()
+                .flatten(),
+        );
 
         OutputSummary {
             total_floor_area: self.total_floor_area,
             space_heat_demand_total,
             space_cool_demand_total,
-            space_heat_demand_unmet_incremental_total: Default::default(), // TODO 1.0.0a10 plug in real values
-            space_cool_demand_unmet_incremental_total: Default::default(), // TODO 1.0.0a10 plug in real values
+            space_heat_demand_unmet_incremental_total,
+            space_cool_demand_unmet_incremental_total,
             electricity_peak_consumption: self.calculate_peak_electricity_consumption(output_core),
             energy_supply: energy_supply_stats,
             delivered_energy: delivered_energy_dict,
@@ -4359,6 +4484,8 @@ struct SpaceHeatingCalculation {
     internal_air_temp: IndexMap<ArcStr, f64>,
     space_heat_demand_zone: IndexMap<ArcStr, f64>,
     space_cool_demand_zone: IndexMap<ArcStr, f64>,
+    space_heat_demand_unmet_zone: IndexMap<ArcStr, f64>,
+    space_cool_demand_unmet_zone: IndexMap<ArcStr, f64>,
     space_heat_provided_system: IndexMap<ArcStr, f64>,
     space_cool_provided_system: IndexMap<ArcStr, f64>,
     internal_gains_ductwork: f64,
@@ -7825,7 +7952,7 @@ mod tests {
     use super::*;
     use crate::core::common::WaterSupply;
     use crate::input::{
-        HeatSourceWet as HeatSourceWetInput, HotWaterSourceDetails, Input,
+        HeatSourceWet as HeatSourceWetInput, HotWaterSourceDetails, Input, SetpointChangeDirection,
         WasteWaterHeatRecoveryDetails,
     };
     use rstest::{fixture, rstest};
@@ -8373,11 +8500,257 @@ mod tests {
         assert_eq!(charge_control.as_ref().charge_level(), vec![Some(0.7); 4]);
     }
 
+    /// Unmet demand counted only where it rises between timesteps.
+    mod test_demand_unmet_incremental {
+        use crate::corpus::demand_unmet_incremental;
+
+        #[test]
+        /// A shortfall held at the same level is counted in the timestep it appears.
+        ///
+        /// This is what makes the result a lower bound on the energy needed to hold the
+        /// setpoint: the two middle timesteps contribute nothing to the incremental unmet
+        /// demand, though holding the setpoint would call for energy in each of them.
+        fn test_sustained_shortfall_counted_once() {
+            assert_eq!(
+                demand_unmet_incremental(&[0.0, 2.0, 2.0, 2.0, 0.0]),
+                vec![0.0, 2.0, 0.0, 0.0, 0.0]
+            );
+        }
+
+        #[test]
+        /// Where the shortfall grows, only the growth is counted.
+        ///
+        /// The value before the first timestep is zero, so the first shortfall counts whole.
+        fn test_rise_counted_as_the_difference() {
+            // 1.5 appears, then rises by 0.5, then by 1.0
+            assert_eq!(
+                demand_unmet_incremental(&[1.5, 2.0, 3.0]),
+                vec![1.5, 0.5, 1.0]
+            );
+        }
+
+        #[test]
+        /// A falling shortfall means the zone is recovering, so nothing is attributable.
+        fn test_fall_counted_as_zero() {
+            assert_eq!(
+                demand_unmet_incremental(&[3.0, 2.0, 0.5]),
+                vec![3.0, 0.0, 0.0]
+            );
+        }
+
+        #[test]
+        /// An all-zero series stays all-zero.
+        fn test_no_unmet_demand() {
+            assert_eq!(
+                demand_unmet_incremental(&[0.0, 0.0, 0.0]),
+                vec![0.0, 0.0, 0.0]
+            );
+        }
+
+        #[test]
+        /// A run with no timesteps produces no values.
+        fn test_empty_series() {
+            let empty_vec: Vec<f64> = vec![];
+            assert_eq!(demand_unmet_incremental(&[]), empty_vec);
+        }
+
+        #[test]
+        /// Two shortfalls separated by recovery are counted separately.
+        fn test_separate_episodes_each_counted() {
+            // 2.0 appears, clears, then 3.0 appears: both are new shortfalls
+            assert_eq!(
+                demand_unmet_incremental(&[2.0, 0.0, 3.0]),
+                vec![2.0, 0.0, 3.0]
+            );
+        }
+    }
+
     // Setpoint and convective fraction the highest-priority required heating /
     // cooling system would supply; chosen distinct so the test can confirm which
     // system's values reach space_heat_cool_demand.
 
     // skipping tests for unmet_demand as they use mocks and spies and a disproportionate amount of setup
+
+    #[rstest]
+    /// Advanced start anticipates a change in setpoint in the direction the input gives.
+    ///
+    /// Three controls share a schedule that rises from 18 to 21 degC one timestep in and falls to
+    /// 16 degC the next, with two timesteps of advanced start. One anticipates rises, one falls,
+    /// and one, giving no direction, anticipates neither.
+    fn test_setpoint_change_anticipated_as_input_states() {
+        let simulation_time = SimulationTime::new(0., 3., 1.);
+
+        let mut data_control: IndexMap<&'static str, ControlDetails> = Default::default();
+        for (name, change) in [
+            ("rising", Some(SetpointChangeDirection::Rising)),
+            ("falling", Some(SetpointChangeDirection::Falling)),
+            ("neither", None),
+        ] {
+            data_control.insert(
+                name,
+                serde_json::from_value(json!({
+                    "type": "SetpointTimeControl",
+                    "start_day": 0,
+                    "time_series_step": 1,
+                    "advanced_start": 2,
+                    "schedule": {"main": [18.0, 21.0, 16.0]},
+                    "anticipate_setpoint_change": change,
+                }))
+                .unwrap(),
+            );
+        }
+
+        let mut setpnt: IndexMap<&'static str, f64> = Default::default();
+        let external_conditions = Arc::new(external_conditions(simulation_time.iter()));
+
+        let simulation_time_iterator = simulation_time.iter();
+        let timestep = simulation_time_iterator.current_iteration();
+
+        for (name, data) in data_control {
+            let control = single_control_from_details(
+                name,
+                &data,
+                external_conditions.clone(),
+                &simulation_time_iterator,
+                &Default::default(),
+                &ObscureErrorReporter::default(),
+            )
+            .unwrap();
+            let setpoint_time_control = if let Control::SetpointTime(control) = control {
+                control
+            } else {
+                unreachable!()
+            };
+            setpnt.insert(name, setpoint_time_control.setpnt(timestep).unwrap());
+        }
+
+        assert_eq!(
+            setpnt,
+            IndexMap::from([("rising", 21.0), ("falling", 16.0), ("neither", 18.0)])
+        );
+    }
+
+    #[fixture]
+    /// Extend a minimal project to one that a full run accepts.
+    ///
+    /// A full run needs a year of weather, and one hot water event and a source to serve it.
+    fn extend_for_full_run(minimal_input: Input) -> Input {
+        let mut input_json = serde_json::to_value(minimal_input).unwrap();
+
+        for name in [
+            "air_temperatures",
+            "wind_speeds",
+            "wind_directions",
+            "diffuse_horizontal_radiation",
+            "direct_beam_radiation",
+            "solar_reflectivity_of_ground",
+        ] {
+            let single_value = input_json["ExternalConditions"][name][0].clone();
+            input_json
+                .get_mut("ExternalConditions")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(
+                    name.to_string(),
+                    Value::Array(vec![single_value; 8760].into()),
+                );
+        }
+
+        input_json
+            .get_mut("Events")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "Other".to_string(),
+                json!({"other": [{"start": 0.0, "duration": 1.0, "temperature": 41.0}]}),
+            );
+        input_json
+            .get_mut("HotWaterDemand")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "Other".to_string(),
+                json!({
+                    "other": {"flowrate": 8.0, "ColdWaterSource": "mains water"}
+                }),
+            );
+        input_json.as_object_mut().unwrap().insert(
+            "HotWaterSource".to_string(),
+            json!({"hw cylinder": create_point_of_use("mains water")}),
+        );
+
+        serde_json::from_value(input_json).unwrap()
+    }
+
+    #[rstest]
+    /// A MIN combination whose members require a setpoint at different times is refused.
+    ///
+    /// The heater follows the lower of a fixed 25 degC control and a 24 degC control that is off
+    /// for two timesteps, with two timesteps of advanced start. Through the gap the member that is
+    /// off requires nothing while the fixed control requires 25 degC, so the run is refused.
+    fn test_combination_with_members_requiring_setpoints_at_different_times_is_refused(
+        extend_for_full_run: Input,
+    ) {
+        let mut input = extend_for_full_run;
+        input.control.extra.insert(
+            arcstr::literal!("gap"),
+            serde_json::from_value(json!({
+                "type": "SetpointTimeControl",
+                "start_day": 0,
+                "time_series_step": 1,
+                "advanced_start": 2,
+                "schedule": {
+                    "main": [
+                        {"value": 24.0, "repeat": 2},
+                        {"value": null, "repeat": 2},
+                        {"value": 24.0, "repeat": 4},
+                    ]
+                },
+            }))
+            .unwrap(),
+        );
+        input.control.extra.insert(
+            arcstr::literal!("fixed"),
+            serde_json::from_value(json!({
+                "type": "SetpointTimeControl",
+                "start_day": 0,
+                "time_series_step": 1,
+                "schedule": {"main": [{"value": 25.0, "repeat": 8}]},
+            }))
+            .unwrap(),
+        );
+        input.control.extra.insert(
+            arcstr::literal!("combined"),
+            serde_json::from_value(json!({
+                "type": "CombinationTimeControl",
+                "combination": {"main": {"operation": "MIN", "controls": ["gap", "fixed"]}},
+            }))
+            .unwrap(),
+        );
+
+        input.space_heat_system = Some(
+            serde_json::from_value(json!(
+                {"heater": {
+                    "type": "InstantElecHeater",
+                    "Control": "combined",
+                    "EnergySupply": "mains elec",
+                    "frac_convective": 0.4,
+                    "rated_power": 0.1,
+                }
+            }))
+            .unwrap(),
+        );
+        input.zone.get_mut("zone1").unwrap().space_heat_system =
+            SystemReference::Single(arcstr::literal!("heater"));
+
+        let corpus = build_project(input).unwrap();
+
+        // check that the run fails (although ideally validation should detect this before the simulation starts!!)
+        assert!(corpus.run().is_err());
+    }
 
     fn heat_pump_input() -> HeatSourceWetDetails {
         serde_json::from_value(json!({

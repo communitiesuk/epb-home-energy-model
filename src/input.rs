@@ -1724,6 +1724,7 @@ pub(crate) type ExtraControls = IndexMap<ArcStr, ControlDetails>;
 /// Control schedule configuration for heating and energy systems.
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
+#[cfg_attr(test, derive(Default))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct Control {
     #[serde(rename = "hw timer")]
@@ -3699,6 +3700,18 @@ pub enum SpaceHeatSystemDetails {
     },
 }
 
+impl SpaceHeatSystemDetails {
+    pub fn control(&self) -> &ArcStr {
+        match self {
+            SpaceHeatSystemDetails::InstantElectricHeater { control, .. } => control,
+            SpaceHeatSystemDetails::ElectricStorageHeater { control, .. } => control,
+            SpaceHeatSystemDetails::WetDistribution { control, .. } => control,
+            SpaceHeatSystemDetails::WarmAir { control, .. } => control,
+            SpaceHeatSystemDetails::DryElectricUnderfloorHeater { control, .. } => control,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
 #[serde(untagged)]
 pub enum UnderfloorHeaterConstantFields {
@@ -5190,6 +5203,14 @@ pub(crate) enum SpaceCoolSystemDetails {
         #[serde(rename = "Control")]
         control: ArcStr,
     },
+}
+
+impl SpaceCoolSystemDetails {
+    pub fn control(&self) -> &ArcStr {
+        match self {
+            SpaceCoolSystemDetails::AirConditioning { control, .. } => control,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
