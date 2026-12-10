@@ -7365,7 +7365,7 @@ fn space_heat_systems_from_input(
                                                     HeatBatteryDryCore::create_service_space_heating(
                                                         dry_core.clone(),
                                                         &energy_supply_conn_name,
-                                                        control.into(),
+                                                        Some(control.into()),
                                                     )?
                                                 }
                                             ),

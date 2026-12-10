@@ -4,7 +4,7 @@
 
 use crate::core::common::{WaterSupply, WaterSupplyBehaviour};
 use crate::core::controls::time_control::{
-    ChargeControl, CompositeRangeTimeControl, SetpointTimeControl,
+    ChargeControl, CompositeRangeTimeControl, ControlSetPoint,
 };
 use crate::core::energy_supply::energy_supply::{EnergySupply, EnergySupplyConnection};
 use crate::core::heating_systems::common::HeatingServiceType;
@@ -823,13 +823,11 @@ pub(crate) trait HeatBatteryDryCoreCommonBehaviour: Send + Sync {
 
 #[derive(Clone, Debug)]
 pub(crate) struct HeatBatteryDryCoreService {
-    control: Option<Either<CompositeRangeTimeControl, Arc<SetpointTimeControl>>>,
+    control: Option<Either<CompositeRangeTimeControl, ControlSetPoint>>,
 }
 
 impl HeatBatteryDryCoreService {
-    pub(crate) fn new(
-        control: Option<Either<CompositeRangeTimeControl, Arc<SetpointTimeControl>>>,
-    ) -> Self {
+    pub(crate) fn new(control: Option<Either<CompositeRangeTimeControl, ControlSetPoint>>) -> Self {
         Self { control }
     }
 
@@ -1085,14 +1083,14 @@ pub(crate) struct HeatBatteryDryCoreServiceSpace {
     core_service: HeatBatteryDryCoreService,
     heat_battery: Arc<HeatBatteryDryCore>,
     service_name: ArcStr,
-    control: Option<Arc<SetpointTimeControl>>,
+    control: Option<ControlSetPoint>,
 }
 
 impl HeatBatteryDryCoreServiceSpace {
     fn new(
         heat_battery: Arc<HeatBatteryDryCore>,
         service_name: &str,
-        control: Option<Arc<SetpointTimeControl>>,
+        control: Option<ControlSetPoint>,
     ) -> Self {
         Self {
             core_service: HeatBatteryDryCoreService::new(control.clone().map(either::Right)),
@@ -1328,7 +1326,7 @@ impl HeatBatteryDryCore {
     pub(crate) fn create_service_space_heating(
         battery: Arc<Self>,
         service_name: &str,
-        control: Option<Arc<SetpointTimeControl>>,
+        control: Option<ControlSetPoint>,
     ) -> anyhow::Result<HeatBatteryDryCoreServiceSpace> {
         battery.create_service_connection(service_name)?;
 
@@ -2073,7 +2071,8 @@ mod tests {
     use super::*;
     use crate::core::common::{MockWaterSupply, VaryingTempWaterSupply};
     use crate::core::controls::time_control::{
-        ChargeControl, Control, MockControl, RangeTimeControl, SetpointTimeControl,
+        ChargeControl, CombinationTimeControl, Control, MockControl, RangeTimeControl,
+        SetpointTimeControl,
     };
     use crate::core::energy_supply::energy_supply::EnergySupplyBuilder;
     use crate::core::external_conditions::{DaylightSavingsConfig, ExternalConditions};
@@ -2083,6 +2082,7 @@ mod tests {
     use crate::input::{ExternalSensor, ExternalSensorCorrelation, FuelType};
     use approx::assert_relative_eq;
     use rstest::*;
+    use serde_json::json;
 
     #[fixture]
     fn simulation_time() -> SimulationTime {
@@ -2662,7 +2662,7 @@ mod tests {
         let service = HeatBatteryDryCore::create_service_space_heating(
             heat_battery,
             "space_service",
-            Some(mock_control_space),
+            Some(ControlSetPoint::SetpointTime(mock_control_space)),
         );
 
         assert!(service.is_ok());
@@ -2673,6 +2673,129 @@ mod tests {
         assert_eq!(service.service_name, "space_service");
         assert_eq!(service.temp_setpnt(simtime), Some(21.));
         assert!(service.in_required_period(simtime).unwrap());
+    }
+
+    #[rstest]
+    /// Test that a space heating service reads its setpoint and required period
+    /// through a CombinationTimeControl, as the other wet heat sources' services do
+    fn test_create_service_space_heating_combination_control(
+        heat_battery: Arc<HeatBatteryDryCore>,
+        simulation_time: SimulationTime,
+    ) {
+        let setpoint_schedule_lower = SetpointTimeControl::new(
+            vec![Some(18.0); 5],
+            0,
+            1.,
+            None,
+            None,
+            simulation_time.step,
+            None,
+        );
+        let setpoint_schedule_upper = SetpointTimeControl::new(
+            vec![Some(21.0); 5],
+            0,
+            1.,
+            None,
+            None,
+            simulation_time.step,
+            None,
+        );
+        let control = CombinationTimeControl::new(
+            serde_json::from_value(json!({
+                "main": {"operation": "MAX", "controls": ["lower", "upper"]},
+            }))
+            .unwrap(),
+            [
+                (arcstr::literal!("lower"), setpoint_schedule_lower.into()),
+                (arcstr::literal!("upper"), setpoint_schedule_upper.into()),
+            ]
+            .into(),
+        )
+        .unwrap();
+
+        let service = HeatBatteryDryCore::create_service_space_heating(
+            heat_battery,
+            "space_service",
+            Some(control.into()),
+        )
+        .unwrap();
+
+        let timestep = simulation_time.iter().next().unwrap();
+
+        assert_eq!(service.temp_setpnt(timestep), Some(21.0));
+        assert!(service.in_required_period(timestep).is_some_and(|x| x));
+    }
+
+    #[rstest]
+    /// Test that a hot water service reads its minimum and maximum setpoints
+    /// through CombinationTimeControls, as the other wet heat sources' services do
+    fn test_create_service_hot_water_regular_combination_control(
+        heat_battery: Arc<HeatBatteryDryCore>,
+        simulation_time: SimulationTime,
+    ) {
+        fn setpoint_schedule(temp: f64, simulation_timestep: f64) -> SetpointTimeControl {
+            SetpointTimeControl::new(
+                vec![Some(temp); 5],
+                0,
+                1.,
+                None,
+                None,
+                simulation_timestep,
+                None,
+            )
+        }
+
+        let control_min = CombinationTimeControl::new(
+            serde_json::from_value(
+                json!({"main": {"operation": "MAX", "controls": ["low", "high"]}}),
+            )
+            .unwrap(),
+            [
+                (
+                    arcstr::literal!("low"),
+                    setpoint_schedule(45.0, simulation_time.step).into(),
+                ),
+                (
+                    arcstr::literal!("high"),
+                    setpoint_schedule(50.0, simulation_time.step).into(),
+                ),
+            ]
+            .into(),
+        )
+        .unwrap();
+        let control_max = CombinationTimeControl::new(
+            serde_json::from_value(
+                json!({"main": {"operation": "MIN", "controls": ["low", "high"]}}),
+            )
+            .unwrap(),
+            [
+                (
+                    arcstr::literal!("low"),
+                    setpoint_schedule(60.0, simulation_time.step).into(),
+                ),
+                (
+                    arcstr::literal!("high"),
+                    setpoint_schedule(65.0, simulation_time.step).into(),
+                ),
+            ]
+            .into(),
+        )
+        .unwrap();
+
+        let service = HeatBatteryDryCore::create_service_hot_water_regular(
+            heat_battery,
+            "dhw_service",
+            CompositeRangeTimeControl::MinMax {
+                control_min: control_min.into(),
+                control_max: control_max.into(),
+            },
+        )
+        .unwrap();
+
+        let timestep = simulation_time.iter().next().unwrap();
+
+        // MAX of 45 and 50 for the minimum, MIN of 60 and 65 for the maximum
+        assert_eq!(service.setpnt(timestep), (Some(50.0), Some(60.0)));
     }
 
     #[rstest]
@@ -2698,7 +2821,7 @@ mod tests {
         HeatBatteryDryCore::create_service_space_heating(
             heat_battery,
             "test_service",
-            Some(mock_control_space),
+            Some(ControlSetPoint::SetpointTime(mock_control_space)),
         )
         .unwrap();
     }
@@ -2790,7 +2913,7 @@ mod tests {
         let service = HeatBatteryDryCore::create_service_space_heating(
             heat_battery.clone(),
             "space_service",
-            Some(mock_control_space),
+            Some(mock_control_space.into()),
         )
         .unwrap();
 
@@ -2812,7 +2935,7 @@ mod tests {
         let service = HeatBatteryDryCore::create_service_space_heating(
             heat_battery,
             "space_service_2",
-            Some(mock_control_dhw_off),
+            Some(mock_control_dhw_off.into()),
         )
         .unwrap();
 
@@ -2840,7 +2963,7 @@ mod tests {
         let service = HeatBatteryDryCore::create_service_space_heating(
             heat_battery.clone(),
             "space_service",
-            Some(mock_control_space),
+            Some(mock_control_space.into()),
         )
         .unwrap();
 
@@ -2855,7 +2978,7 @@ mod tests {
         let service = HeatBatteryDryCore::create_service_space_heating(
             heat_battery,
             "space_service_2",
-            Some(mock_control_dhw_off),
+            Some(mock_control_dhw_off.into()),
         )
         .unwrap();
 
@@ -2915,8 +3038,15 @@ mod tests {
         heat_battery: Arc<HeatBatteryDryCore>,
         simulation_time: SimulationTime,
     ) {
-        let control =
-            SetpointTimeControl::new(vec![Some(21.); 5], 0, 1.0, None, None, 1.0, None).into();
+        let control = ControlSetPoint::from(Arc::new(SetpointTimeControl::new(
+            vec![Some(21.); 5],
+            0,
+            1.0,
+            None,
+            None,
+            1.0,
+            None,
+        )));
         let service = HeatBatteryDryCore::create_service_space_heating(
             heat_battery.clone(),
             "space_service",
@@ -2956,7 +3086,7 @@ mod tests {
         let service = HeatBatteryDryCore::create_service_space_heating(
             heat_battery.clone(),
             "space_service",
-            Some(mock_control_space),
+            Some(mock_control_space.into()),
         )
         .unwrap();
 
@@ -3010,7 +3140,7 @@ mod tests {
         let service = HeatBatteryDryCore::create_service_space_heating(
             heat_battery.clone(),
             "space_service",
-            Some(mock_control_space),
+            Some(mock_control_space.into()),
         )
         .unwrap();
 
@@ -3041,7 +3171,7 @@ mod tests {
         let service = HeatBatteryDryCore::create_service_space_heating(
             heat_battery.clone(),
             "space_service",
-            Some(mock_control_space),
+            Some(mock_control_space.into()),
         )
         .unwrap();
 
@@ -3074,7 +3204,7 @@ mod tests {
         let space_service = HeatBatteryDryCore::create_service_space_heating(
             heat_battery.clone(),
             "space_service",
-            mock_control_space.into(),
+            Some(mock_control_space.into()),
         )
         .unwrap();
 
@@ -3173,7 +3303,7 @@ mod tests {
         let service = HeatBatteryDryCore::create_service_space_heating(
             heat_battery.clone(),
             "space_service",
-            mock_control_space.into(),
+            Some(mock_control_space.into()),
         )
         .unwrap();
 
@@ -3236,7 +3366,15 @@ mod tests {
         )
         .unwrap();
 
-        let ctrl_off = SetpointTimeControl::new(vec![None; 24], 0, 1.0, None, None, 1.0, None);
+        let ctrl_off = Arc::new(SetpointTimeControl::new(
+            vec![None; 24],
+            0,
+            1.0,
+            None,
+            None,
+            1.0,
+            None,
+        ));
 
         let service = HeatBatteryDryCore::create_service_space_heating(
             heat_battery.clone(),
@@ -3366,7 +3504,7 @@ mod tests {
         let service1 = HeatBatteryDryCore::create_service_space_heating(
             heat_battery.clone(),
             "space1",
-            mock_control_space.into(),
+            Some(mock_control_space.into()),
         );
 
         let service2 = HeatBatteryDryCore::create_service_hot_water_regular(
@@ -3475,7 +3613,7 @@ mod tests {
         let service = HeatBatteryDryCore::create_service_space_heating(
             heat_battery.clone(),
             "space_service",
-            mock_control_space.into(),
+            Some(mock_control_space.into()),
         )
         .unwrap();
 

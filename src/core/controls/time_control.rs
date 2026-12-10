@@ -254,6 +254,13 @@ impl From<SetpointOrCombinationControl> for ControlSetPoint {
     }
 }
 
+#[cfg(test)]
+impl From<CombinationTimeControl> for ControlSetPoint {
+    fn from(control: CombinationTimeControl) -> Self {
+        ControlSetPoint::CombinationTime(Arc::new(control))
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum HeatSourceControl {
     HotWaterTimer(Control),
