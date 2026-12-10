@@ -2,7 +2,7 @@ use crate::compare_floats::min_of_2;
 /// This module provides object(s) to model the behaviour of heat batteries.
 use crate::core::common::{WaterSupply, WaterSupplyBehaviour};
 use crate::core::controls::time_control::{
-    ChargeControl, CompositeRangeTimeControl, RangeTimeControl, SetpointOrCombinationControl,
+    ChargeControl, CompositeRangeTimeControl, ControlSetPoint, RangeTimeControl,
 };
 use crate::core::energy_supply::energy_supply::{EnergySupply, EnergySupplyConnection};
 use crate::core::external_conditions::ExternalConditions;
@@ -399,7 +399,7 @@ impl HeatBatteryPcmServiceWaterDirect {
 pub struct HeatBatteryPcmServiceSpace {
     heat_battery: Arc<RwLock<HeatBatteryPcm>>,
     service_name: ArcStr,
-    control: SetpointOrCombinationControl,
+    control: ControlSetPoint,
 }
 
 /// An object to represent a space heating service provided by a heat_battery to e.g. radiators.
@@ -410,7 +410,7 @@ impl HeatBatteryPcmServiceSpace {
     pub(crate) fn new(
         heat_battery: Arc<RwLock<HeatBatteryPcm>>,
         service_name: ArcStr,
-        control: SetpointOrCombinationControl,
+        control: ControlSetPoint,
     ) -> Self {
         Self {
             heat_battery,
@@ -1229,7 +1229,7 @@ impl HeatBatteryPcm {
     pub(crate) fn create_service_space_heating(
         heat_battery: Arc<RwLock<Self>>,
         service_name: &str,
-        control: SetpointOrCombinationControl,
+        control: ControlSetPoint,
     ) -> anyhow::Result<HeatBatteryPcmServiceSpace> {
         Self::create_service_connection(heat_battery.clone(), service_name)?;
         Ok(HeatBatteryPcmServiceSpace::new(
@@ -3358,7 +3358,9 @@ type ResultPerTimestep = IndexMap<(ArcStr, Option<ArcStr>), Vec<ResultParamValue
 mod tests {
     use super::*;
     use crate::core::common::{MockWaterSupply, VaryingTempWaterSupply};
-    use crate::core::controls::time_control::{ChargeControl, SetpointTimeControl};
+    use crate::core::controls::time_control::{
+        ChargeControl, CombinationTimeControl, SetpointTimeControl, TimeControl,
+    };
     use crate::core::energy_supply::energy_supply::{
         EnergySupply, EnergySupplyBuilder, EnergySupplyConnection,
     };
@@ -3467,6 +3469,7 @@ mod tests {
             simulation_time_iterator,
         )
     }
+
     fn create_heat_battery_details(
         simultaneuous_charging_and_discharging: Option<bool>,
         max_temperature: Option<f64>,
@@ -3559,9 +3562,8 @@ mod tests {
             HeatBatteryPcmTestOverrides::default(),
         )
     }
+
     /// Creates a default heat battery with the given overrides.
-    /// # Arguments
-    ///
     /// * `control` - The charge control for the heat battery.
     /// * `_output_detailed_results` - Whether to output detailed results.
     /// * `overrides` - The overrides for the heat battery configuration.
@@ -3813,7 +3815,7 @@ mod tests {
         let heat_battery_service = HeatBatteryPcmServiceSpace::new(
             heat_battery.clone(),
             SERVICE_NAME.into(),
-            SetpointOrCombinationControl::SetpointTime(service_control_on),
+            ControlSetPoint::SetpointTime(service_control_on),
         );
 
         assert!(heat_battery_service.is_on(timestep));
@@ -3823,7 +3825,7 @@ mod tests {
         let heat_battery_service: HeatBatteryPcmServiceSpace = HeatBatteryPcmServiceSpace::new(
             heat_battery,
             SERVICE_NAME.into(),
-            SetpointOrCombinationControl::SetpointTime(service_control_off),
+            ControlSetPoint::SetpointTime(service_control_off),
         );
 
         assert!(!heat_battery_service.is_on(timestep));
@@ -4050,7 +4052,7 @@ mod tests {
         let heat_battery_space = HeatBatteryPcmServiceSpace::new(
             heat_battery,
             SERVICE_NAME.into(),
-            SetpointOrCombinationControl::SetpointTime(ctrl),
+            ControlSetPoint::SetpointTime(ctrl),
         );
 
         assert_eq!(
@@ -4069,7 +4071,7 @@ mod tests {
         let heat_battery_space = HeatBatteryPcmServiceSpace::new(
             heat_battery,
             SERVICE_NAME.into(),
-            SetpointOrCombinationControl::SetpointTime(ctrl),
+            ControlSetPoint::SetpointTime(ctrl),
         );
 
         assert_eq!(heat_battery_space.in_required_period(timestep), Some(true));
@@ -4090,7 +4092,7 @@ mod tests {
         let heat_battery_space = HeatBatteryPcmServiceSpace::new(
             heat_battery,
             SERVICE_NAME.into(),
-            SetpointOrCombinationControl::SetpointTime(ctrl),
+            ControlSetPoint::SetpointTime(ctrl),
         );
         let result = heat_battery_space
             .demand_energy(
@@ -4121,7 +4123,7 @@ mod tests {
         let heat_battery_service: HeatBatteryPcmServiceSpace = HeatBatteryPcmServiceSpace::new(
             heat_battery,
             SERVICE_NAME.into(),
-            SetpointOrCombinationControl::SetpointTime(service_control_off),
+            ControlSetPoint::SetpointTime(service_control_off),
         );
 
         let result = heat_battery_service
@@ -4182,7 +4184,7 @@ mod tests {
         let service = HeatBatteryPcm::create_service_space_heating(
             heat_battery.clone(),
             "new_service",
-            SetpointOrCombinationControl::SetpointTime(control),
+            ControlSetPoint::SetpointTime(control),
         )
         .unwrap();
 
@@ -4191,6 +4193,90 @@ mod tests {
             .read()
             .energy_supply_connections
             .contains_key("new_service"));
+    }
+
+    /// Return a CombinationTimeControl applying operation to two constant setpoints.
+    fn setpoint_combination(
+        operation: &str,
+        temps: [f64; 2],
+        simulation_time: SimulationTime,
+    ) -> ControlSetPoint {
+        let controls: IndexMap<ArcStr, TimeControl> = temps
+            .into_iter()
+            .enumerate()
+            .map(|(idx, temp)| {
+                (
+                    arcstr::format!("setpoint_{idx}"),
+                    TimeControl::Setpoint(Arc::new(SetpointTimeControl::new(
+                        vec![Some(temp); 2],
+                        0,
+                        1.,
+                        None,
+                        None,
+                        simulation_time.step,
+                        None,
+                    ))),
+                )
+            })
+            .collect();
+
+        CombinationTimeControl::new(
+            serde_json::from_value(
+                json!({"main": {"operation": operation, "controls": controls.keys().collect_vec()}}),
+            )
+            .unwrap(),
+            controls,
+        )
+        .unwrap().into()
+    }
+
+    #[fixture]
+    fn heat_battery(battery_control_off: Arc<ChargeControl>) -> Arc<RwLock<HeatBatteryPcm>> {
+        create_heat_battery(battery_control_off, None)
+    }
+
+    #[rstest]
+    /// Test that a space heating service reads its setpoint and required period
+    /// through a CombinationTimeControl, as the other wet heat sources' services do
+    fn test_create_service_space_heating_combination_control(
+        heat_battery: Arc<RwLock<HeatBatteryPcm>>,
+        simulation_time: SimulationTime,
+    ) {
+        let service = HeatBatteryPcm::create_service_space_heating(
+            heat_battery,
+            "space_service",
+            setpoint_combination("MAX", [18.0, 21.0], simulation_time),
+        )
+        .unwrap();
+
+        let timestep = simulation_time.iter().next().unwrap();
+
+        // MAX of the two setpoint schedules
+        assert_eq!(service.temp_setpnt(timestep), Some(21.0));
+        assert!(service.in_required_period(timestep).is_some_and(|x| x));
+    }
+
+    #[rstest]
+    /// Test that a hot water service reads its minimum and maximum setpoints
+    /// through CombinationTimeControls, as the other wet heat sources' services do
+    fn test_create_service_hot_water_regular_combination_control(
+        heat_battery: Arc<RwLock<HeatBatteryPcm>>,
+        simulation_time: SimulationTime,
+    ) {
+        let service = HeatBatteryPcm::create_service_hot_water_regular(
+            heat_battery,
+            "dhw_service",
+            CompositeRangeTimeControl::MinMax {
+                control_min: setpoint_combination("MAX", [45.0, 50.0], simulation_time),
+                control_max: setpoint_combination("MIN", [60.0, 65.0], simulation_time),
+            },
+        )
+        .unwrap();
+
+        let timestep = simulation_time.iter().next().unwrap();
+
+        // MAX of 45 and 50 for the minimum, MIN of 60 and 65 for the maximum
+        assert_eq!(service.setpnt(timestep), (Some(50.0), Some(60.0)));
     }
 
     #[rstest]
@@ -5409,7 +5495,7 @@ mod tests {
         HeatBatteryPcm::create_service_space_heating(
             heat_battery.clone(),
             service_name,
-            SetpointOrCombinationControl::SetpointTime(control),
+            ControlSetPoint::SetpointTime(control),
         )
         .unwrap();
 

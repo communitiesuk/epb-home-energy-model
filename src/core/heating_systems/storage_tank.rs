@@ -3,7 +3,7 @@ use crate::compare_floats::{max_of_2, min_of_2};
 use crate::core::common::MockWaterSupply;
 use crate::core::common::{WaterSupply, WaterSupplyBehaviour};
 use crate::core::controls::time_control::{
-    CompositeRangeTimeControl, Control, SetpointOrCombinationControl, SetpointTimeControl,
+    CompositeRangeTimeControl, Control, ControlSetPoint, SetpointTimeControl,
 };
 use crate::core::energy_supply::energy_supply::EnergySupplyConnection;
 use crate::core::external_conditions::ExternalConditions;
@@ -34,7 +34,7 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-type ControlMaxDiverter = SetpointOrCombinationControl;
+type ControlMaxDiverter = ControlSetPoint;
 
 pub(crate) fn control_max_diverter_from_control(control: Control) -> Option<ControlMaxDiverter> {
     control.into()
@@ -4594,9 +4594,7 @@ mod tests {
             external_conditions_for_solar_thermal.clone(),
             temp_internal_air_fn.clone(),
             simulation_time_for_solar_thermal.step,
-            Some(SetpointOrCombinationControl::SetpointTime(
-                control_max.into(),
-            )),
+            Some(ControlSetPoint::SetpointTime(control_max.into())),
             *WATER,
             None,
         )));
@@ -7896,7 +7894,7 @@ mod tests {
         let simtime = timestep_for_smart_hot_water_tank;
         // 20 kWh available at the heater layer of a cold tank with a 0.7 target:
         // the target is reachable, so the realised state of charge meets it.
-        let control_max = SetpointOrCombinationControl::SetpointTime(
+        let control_max = ControlSetPoint::SetpointTime(
             SetpointTimeControl::new(vec![Some(0.7); 8], 0, 1., None, None, simtime.step, None)
                 .into(),
         );
