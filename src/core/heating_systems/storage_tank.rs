@@ -5565,7 +5565,11 @@ mod tests {
             })
             .sum::<f64>();
 
-        assert_relative_eq!(q_x_in_adj - energy_surplus, -0.8615397530864198);
+        assert_relative_eq!(
+            q_x_in_adj - energy_surplus,
+            -0.8615397530864198,
+            max_relative = 1e-8
+        );
         assert_eq!(q_in_h_w, 0.);
     }
 

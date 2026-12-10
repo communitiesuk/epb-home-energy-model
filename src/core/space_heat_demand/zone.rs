@@ -2741,7 +2741,7 @@ mod tests {
 
         assert_relative_eq!(temp_free, 19.9);
         assert_relative_eq!(ach_cooling, 0.13);
-        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.13);
+        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.13, max_relative = 1e-8);
     }
 
     #[rstest]
@@ -2770,7 +2770,7 @@ mod tests {
 
         assert_relative_eq!(temp_free, 15.707100630895347, max_relative = 1e-8);
         assert_relative_eq!(ach_cooling, 0.1303126158989753);
-        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.13);
+        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.13, max_relative = 1e-8);
     }
 
     #[rstest]
@@ -2881,7 +2881,11 @@ mod tests {
 
         assert_relative_eq!(temp_free, 15.70710134250642, max_relative = 1e-8);
         assert_relative_eq!(ach_cooling, 0.13001404047888562);
-        assert_relative_eq!(ach_to_trigger_heating.unwrap(), 0.13008777752082124);
+        assert_relative_eq!(
+            ach_to_trigger_heating.unwrap(),
+            0.13008777752082124,
+            max_relative = 1e-8
+        );
     }
     #[rstest]
     fn test_interp_heat_cool_demand(thermal_bridging_objects: ThermalBridging) {

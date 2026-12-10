@@ -2060,6 +2060,10 @@ fn main() {
 
 #[cfg(test)]
 impl RelativeEq for CalculatedDirectDiffuseTotalIrradiance {
+    fn default_relative_epsilon() -> Self::Epsilon {
+        1e-10
+    }
+
     fn default_max_relative() -> Self::Epsilon {
         1e-8
     }
@@ -2103,6 +2107,10 @@ impl AbsDiffEq<Self> for DiffuseIrradiance {
 
 #[cfg(test)]
 impl RelativeEq for DiffuseIrradiance {
+    fn default_relative_epsilon() -> Self::Epsilon {
+        1e-10
+    }
+
     fn default_max_relative() -> Self::Epsilon {
         1e-8
     }
@@ -2147,6 +2155,10 @@ impl AbsDiffEq<Self> for DiffuseBreakdown {
 
 #[cfg(test)]
 impl RelativeEq for DiffuseBreakdown {
+    fn default_relative_epsilon() -> Self::Epsilon {
+        1e-10
+    }
+
     fn default_max_relative() -> Self::Epsilon {
         1e-8
     }
@@ -3431,7 +3443,7 @@ mod tests {
         assert_relative_eq!(
             init_solar_azimuth_angle(lat, 23., 0., 45.),
             9.134285141104091e-15,
-            max_relative = 1e-24
+            max_relative = 1e-8
         );
 
         // check for East

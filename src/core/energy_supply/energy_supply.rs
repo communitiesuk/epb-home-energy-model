@@ -1716,7 +1716,7 @@ mod tests {
         let (_, _, _, energy_into_grid_from_battery, _) = energy_supply.get_battery_energy_flows();
 
         // Connection-level cap: export is limited to power_limit_export * timestep = 0.5 kWh.
-        assert_relative_eq!(energy_into_grid_from_battery[0], -0.5, max_relative = 1e-7);
+        assert_relative_eq!(energy_into_grid_from_battery[0], -0.5, max_relative = 1e-8);
     }
 
     #[rstest]
@@ -1899,10 +1899,10 @@ mod tests {
         // Battery discharge is held to the remaining headroom: 1.0 kWh limit (1 kW over the
         // 1 h timestep) less the 0.5 kWh generation surplus already exported = 0.5 kWh. This
         // is below the battery's own discharge capability, so the shared limit is what binds.
-        assert_relative_eq!(capped_battery_export[0], -0.5, max_relative = 1e-7);
+        assert_relative_eq!(capped_battery_export[0], -0.5, max_relative = 1e-8);
 
         // Total grid export exactly meets, and does not exceed, the whole-house limit
-        assert_relative_eq!(capped.get_energy_export()[0], -1., max_relative = 1e-7);
+        assert_relative_eq!(capped.get_energy_export()[0], -1., max_relative = 1e-8);
 
         // The throttled battery energy is retained, not thrown away: none of it is recorded
         // as curtailed generation (only unstorable generation surplus is curtailed)
