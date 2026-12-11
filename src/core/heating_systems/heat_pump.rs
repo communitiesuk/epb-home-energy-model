@@ -6746,6 +6746,7 @@ mod tests {
             simulation_time_for_heat_pump.iter().total_steps(),
         )
         .build()
+        .unwrap()
     }
 
     fn create_boiler(
@@ -7285,7 +7286,8 @@ mod tests {
                 FuelType::Custom,
                 simulation_time_for_heat_pump.iter().total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         );
 
         let input = create_heat_pump_nw_input_from_json();
@@ -7481,7 +7483,7 @@ mod tests {
         }
 
         let energy_supply = Arc::new(RwLock::new(
-            EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps()).build(),
+            EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps()).build()?,
         ));
 
         HeatPump::new(

@@ -2193,7 +2193,8 @@ mod tests {
     fn energy_supply(simulation_time: SimulationTime) -> Arc<RwLock<EnergySupply>> {
         Arc::new(RwLock::new(
             EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.iter().total_steps())
-                .build(),
+                .build()
+                .unwrap(),
         ))
     }
 

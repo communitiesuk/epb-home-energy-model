@@ -3471,7 +3471,8 @@ mod tests {
                             FuelType::Electricity,
                             simulation_time_iterator.total_steps(),
                         )
-                        .build(),
+                        .build()
+                        .unwrap(),
                     )),
                 )]),
                 vec!["Clothes_drying".into()],

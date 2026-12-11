@@ -459,7 +459,8 @@ mod tests {
                     FuelType::Electricity,
                     simulation_time.iter().total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             )),
             "boiler aux",
             simulation_time.step,
@@ -838,7 +839,8 @@ mod tests {
             &boiler_data,
             Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.iter().total_steps())
-                    .build(),
+                    .build()
+                    .unwrap(),
             )),
             "boiler aux",
             simulation_time.step,

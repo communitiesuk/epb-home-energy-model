@@ -2008,14 +2008,16 @@ mod tests {
         ) -> Boiler {
             let energy_supply = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.iter().total_steps())
-                    .build(),
+                    .build()
+                    .unwrap(),
             ));
             let energy_supply_aux = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(
                     FuelType::Electricity,
                     simulation_time.iter().total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             ));
 
             let mut boiler = Boiler::new(
@@ -2040,14 +2042,16 @@ mod tests {
         ) -> (Boiler, Arc<RwLock<EnergySupply>>) {
             let energy_supply = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.iter().total_steps())
-                    .build(),
+                    .build()
+                    .unwrap(),
             ));
             let energy_supply_aux = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(
                     FuelType::Electricity,
                     simulation_time.iter().total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             ));
 
             let boiler_data = HeatSourceWetDetails::Boiler {
@@ -2895,14 +2899,16 @@ mod tests {
         ) -> Boiler {
             let energy_supply = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.iter().total_steps())
-                    .build(),
+                    .build()
+                    .unwrap(),
             ));
             let energy_supply_aux = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(
                     FuelType::Electricity,
                     simulation_time.iter().total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             ));
 
             let mut boiler = Boiler::new(
@@ -3198,14 +3204,16 @@ mod tests {
         ) -> Boiler {
             let energy_supply = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.iter().total_steps())
-                    .build(),
+                    .build()
+                    .unwrap(),
             ));
             let energy_supply_aux = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(
                     FuelType::Electricity,
                     simulation_time.iter().total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             ));
 
             let mut boiler = Boiler::new(
@@ -3387,7 +3395,8 @@ mod tests {
         fn energy_supply(simulation_time: SimulationTime) -> Arc<RwLock<EnergySupply>> {
             Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.iter().total_steps())
-                    .build(),
+                    .build()
+                    .unwrap(),
             ))
         }
 
@@ -3398,7 +3407,8 @@ mod tests {
                     FuelType::Electricity,
                     simulation_time.iter().total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             ))
         }
 
@@ -3431,14 +3441,16 @@ mod tests {
         ) -> (Boiler, Arc<RwLock<EnergySupply>>) {
             let energy_supply = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.iter().total_steps())
-                    .build(),
+                    .build()
+                    .unwrap(),
             ));
             let energy_supply_aux = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(
                     FuelType::Electricity,
                     simulation_time.iter().total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             ));
 
             let mut boiler = Boiler::new(
@@ -3478,14 +3490,16 @@ mod tests {
 
             let energy_supply = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.iter().total_steps())
-                    .build(),
+                    .build()
+                    .unwrap(),
             ));
             let energy_supply_aux = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(
                     FuelType::Electricity,
                     simulation_time.iter().total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             ));
 
             let mut boiler = Boiler::new(
@@ -4044,7 +4058,8 @@ mod tests {
                     FuelType::Electricity,
                     simulation_time.iter().total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             ));
 
             let mut boiler = Boiler::new(
@@ -4264,14 +4279,16 @@ mod tests {
             // test_lpg_efficiency_below_dewpoint
             let energy_supply = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(FuelType::LpgBulk, simulation_time.iter().total_steps())
-                    .build(),
+                    .build()
+                    .unwrap(),
             ));
             let energy_supply_aux = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(
                     FuelType::Electricity,
                     simulation_time.iter().total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             ));
 
             let boiler_lpg = Boiler::new(
@@ -4304,7 +4321,8 @@ mod tests {
                     FuelType::HeatingOil,
                     simulation_time.iter().total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             ));
             let boiler_lpg = Boiler::new(
                 boiler_data.clone(),
@@ -4332,7 +4350,8 @@ mod tests {
             // test_efficiency_without_offset
             let energy_supply = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.iter().total_steps())
-                    .build(),
+                    .build()
+                    .unwrap(),
             ));
             let boiler = Boiler::new(
                 boiler_data,
@@ -4459,14 +4478,16 @@ mod tests {
                     FuelType::Electricity,
                     simulation_time.iter().total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             ));
             let energy_supply_aux = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(
                     FuelType::Electricity,
                     simulation_time.iter().total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             ));
             let boiler = Boiler::new(
                 boiler_data,

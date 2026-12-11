@@ -533,7 +533,8 @@ mod tests {
                     FuelType::Electricity,
                     two_len_simulation_time.iter().total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             )),
             "aux".into(),
             "distro_losses".into(),
@@ -584,7 +585,8 @@ mod tests {
             FuelType::Custom,
             two_len_simulation_time.iter().total_steps(),
         )
-        .build();
+        .build()
+        .unwrap();
         let energy_supply_conn_name_auxiliary = "heat_network_auxiliary";
         let energy_supply_conn_name_building_level_distribution_losses =
             "HeatNetwork_building_level_distribution_losses";
@@ -725,7 +727,8 @@ mod tests {
             FuelType::Custom,
             two_len_simulation_time.iter().total_steps(),
         )
-        .build();
+        .build()
+        .unwrap();
         let energy_supply_conn_name_auxiliary = "heat_network_auxiliary";
         let energy_supply_conn_name_building_level_distribution_losses =
             "HeatNetwork_building_level_distribution_losses";
@@ -1025,7 +1028,8 @@ mod tests {
             FuelType::MainsGas,
             three_len_simulation_time.iter().total_steps(),
         )
-        .build();
+        .build()
+        .unwrap();
         let energy_supply_conn_name_auxiliary = "Boiler_auxiliary";
         let energy_supply_conn_name_building_level_distribution_losses =
             "HeatNetwork_building_level_distribution_losses";
@@ -1152,7 +1156,8 @@ mod tests {
                 FuelType::Custom,
                 two_len_simulation_time.iter().total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ))
     }
 

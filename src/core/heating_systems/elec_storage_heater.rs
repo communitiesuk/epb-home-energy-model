@@ -590,7 +590,8 @@ mod tests {
     ) -> Arc<ElecStorageHeater> {
         let energy_supply = Arc::new(RwLock::new(
             EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.iter().total_steps())
-                .build(),
+                .build()
+                .unwrap(),
         ));
         let energy_supply_conn =
             EnergySupply::connection(energy_supply.clone(), "storage_heater").unwrap();
@@ -704,7 +705,8 @@ mod tests {
 
         let energy_supply = Arc::new(RwLock::new(
             EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.iter().total_steps())
-                .build(),
+                .build()
+                .unwrap(),
         ));
         let energy_supply_conn =
             EnergySupply::connection(energy_supply.clone(), "storage_heater").unwrap();
@@ -1160,7 +1162,8 @@ mod tests {
 
         let energy_supply = Arc::new(RwLock::new(
             EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.iter().total_steps())
-                .build(),
+                .build()
+                .unwrap(),
         ));
         let energy_supply_conn =
             EnergySupply::connection(energy_supply.clone(), "storage_heater").unwrap();
@@ -1419,7 +1422,8 @@ mod tests {
     ) {
         let energy_supply = Arc::new(RwLock::new(
             EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.iter().total_steps())
-                .build(),
+                .build()
+                .unwrap(),
         ));
         let energy_supply_conn = EnergySupply::connection(energy_supply, "storage_heater").unwrap();
 
@@ -1949,7 +1953,8 @@ mod tests {
     ) {
         let energy_supply = Arc::new(RwLock::new(
             EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.iter().total_steps())
-                .build(),
+                .build()
+                .unwrap(),
         ));
         let energy_supply_conn = EnergySupply::connection(energy_supply, "storage_heater").unwrap();
 
@@ -2022,7 +2027,8 @@ mod tests {
     ) {
         let energy_supply = Arc::new(RwLock::new(
             EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.iter().total_steps())
-                .build(),
+                .build()
+                .unwrap(),
         ));
         let energy_supply_conn = EnergySupply::connection(energy_supply, "storage_heater").unwrap();
 
@@ -2114,7 +2120,8 @@ mod tests {
     ) {
         let energy_supply = Arc::new(RwLock::new(
             EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.iter().total_steps())
-                .build(),
+                .build()
+                .unwrap(),
         ));
         let energy_supply_conn = EnergySupply::connection(energy_supply, "storage_heater").unwrap();
 

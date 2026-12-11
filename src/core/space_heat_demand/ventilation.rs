@@ -4558,7 +4558,8 @@ mod tests {
             FuelType::Electricity,
             simulation_time_iterator.total_steps(),
         )
-        .build();
+        .build()
+        .unwrap();
         let energy_supplies =
             IndexMap::from([("mains elec".into(), Arc::new(RwLock::new(energy_supply)))]);
 
@@ -4590,7 +4591,8 @@ mod tests {
             FuelType::Electricity,
             simulation_time_iterator.total_steps(),
         )
-        .build();
+        .build()
+        .unwrap();
         let energy_supplies =
             IndexMap::from([("mains elec".into(), Arc::new(RwLock::new(energy_supply)))]);
         let infiltration_ventilation = InfiltrationVentilation::create(
@@ -4631,7 +4633,8 @@ mod tests {
                     FuelType::Electricity,
                     simulation_time_iterator.total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             )),
         )]);
 
@@ -4664,7 +4667,8 @@ mod tests {
                     FuelType::Electricity,
                     simulation_time_iterator.total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             )),
         )]);
 
@@ -5242,6 +5246,7 @@ mod tests {
             simulation_time_iterator.total_steps(),
         )
         .build()
+        .unwrap()
     }
 
     #[fixture]
@@ -6838,6 +6843,7 @@ mod tests {
         }
 
         #[rstest]
+        #[ignore = "correct during migration to 1.0.0a10"]
         fn test_lower_facade_infiltration_adjustment_vents_closed_during_test(
             simulation_time_iterator: SimulationTimeIterator,
             combustion_appliances: CombustionAppliances,

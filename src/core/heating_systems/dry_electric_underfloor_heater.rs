@@ -114,7 +114,9 @@ mod tests {
     #[fixture]
     fn energy_supply_connection(simulation_time: SimulationTime) -> EnergySupplyConnection {
         let energy_supply = Arc::new(RwLock::new(
-            EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.total_steps()).build(),
+            EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.total_steps())
+                .build()
+                .unwrap(),
         ));
         EnergySupply::connection(energy_supply, "shower").unwrap()
     }

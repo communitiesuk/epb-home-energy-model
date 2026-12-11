@@ -161,17 +161,11 @@ impl EnergySupply {
         tariff_data: Option<TariffData>,
         power_limit_battery_import: Option<f64>,
     ) -> anyhow::Result<Self> {
-        if electric_batteries
-            .iter()
-            .any(|(_, battery)| battery.is_grid_charging_possible())
-            && (tariff_data.is_none() || tariff_info.is_none())
-        {
-            bail!(
-                "A battery that can be charged from the grid is present but tariff data is missing"
-            )
-        };
+        let is_export_capable = is_export_capable.unwrap_or(true);
 
-        Ok(Self {
+        // validation logic is moved to validate() so can be triggered by EnergySupplyBuilder::build()
+
+        let energy_supply = Self {
             fuel_type,
             simulation_timesteps,
             tariff_info,
@@ -182,7 +176,7 @@ impl EnergySupply {
                 .collect(),
             diverters: Default::default(),
             priority,
-            is_export_capable: is_export_capable.unwrap_or(true),
+            is_export_capable,
             power_limit_export,
             export_tariff,
             demand_total: init_demand_list(simulation_timesteps),
@@ -201,7 +195,35 @@ impl EnergySupply {
             energy_generated_consumed: init_demand_list(simulation_timesteps),
             generation_curtailed: init_demand_list(simulation_timesteps),
             power_limit_battery_import,
-        })
+        };
+
+        energy_supply.validate()?;
+
+        Ok(energy_supply)
+    }
+
+    fn validate(&self) -> anyhow::Result<()> {
+        // Tariff data is read when deciding whether a battery charges from the grid, and when
+        // deciding whether a battery exports to the grid at the price of the export tariff
+        let has_grid_charging_battery = self
+            .electric_batteries
+            .iter()
+            .any(|(_, battery)| battery.is_grid_charging_possible());
+        let has_priced_exporting_battery = self.is_export_capable
+            && self.export_tariff.is_some()
+            && self
+                .electric_batteries
+                .iter()
+                .any(|(_, battery)| battery.is_grid_exporting_possible());
+
+        if (has_grid_charging_battery || has_priced_exporting_battery) && self.tariff_data.is_none()
+        {
+            bail!(
+                "A battery that can be charged from the grid is present but tariff data is missing"
+            )
+        };
+
+        Ok(())
     }
 
     pub(crate) fn timestep_end(&self) -> anyhow::Result<()> {
@@ -592,6 +614,14 @@ impl EnergySupply {
         battery: &ElectricBattery,
         simtime: Timestep,
     ) -> anyhow::Result<(bool, Option<f64>, bool)> {
+        // A battery with no usable capacity (e.g. fully degraded by age) can never be
+        // charging or exporting, and reports a state of charge of 0, which would
+        // otherwise be read here as "below threshold, keep exporting" and lead callers
+        // into requesting a discharge it cannot make.
+        if !battery.has_usable_capacity() {
+            return Ok((false, None, false));
+        }
+
         let month = simtime.current_month().ok_or_else(|| {
             anyhow!("Month could not be resolved for current simulation timestep.")
         })? as usize;
@@ -657,6 +687,20 @@ impl EnergySupply {
         battery: &ElectricBattery,
         simtime: Timestep,
     ) -> anyhow::Result<(bool, Option<f64>, bool)> {
+        // A battery that cannot charge from the grid never does so, whatever the price
+        // and charge thresholds say.
+        if !battery.is_grid_charging_possible() {
+            return Ok((false, None, false));
+        }
+
+        // A battery with no usable capacity (e.g. fully degraded by age) can never be
+        // charged, and reports a state of charge of 0, which would otherwise be read
+        // here as "below threshold, keep charging" and lead callers into requesting
+        // charge it cannot accept.
+        if !battery.has_usable_capacity() {
+            return Ok((false, None, false));
+        }
+
         // TODO (from Python): Additional logic for grid charging decision
         //      Negative prices - Priority over PV? That would mean calling the function twice
         //                        Once before PV and again after but flagging if charging was
@@ -733,35 +777,33 @@ impl EnergySupply {
             let current_charge = battery.get_state_of_charge();
             let max_capacity = battery.get_max_capacity();
 
-            if battery.is_grid_charging_possible() {
-                let (charging_condition, threshold_charge, _) =
-                    self.is_charging_from_grid(battery, simtime)?;
+            let (charging_condition, threshold_charge, _) =
+                self.is_charging_from_grid(battery, simtime)?;
 
-                if let Some(threshold_charge) = threshold_charge {
-                    if charging_condition {
-                        // Create max elec_demand from grid to complete battery charging if battery conditions allow
-                        let mut elec_demand = -max_capacity * (threshold_charge - current_charge)
-                            / battery.get_charge_efficiency();
-                        if let Some(remaining_import_energy) = remaining_import_energy {
-                            elec_demand = max_of_2(elec_demand, -remaining_import_energy);
-                        };
+            if let Some(threshold_charge) = threshold_charge {
+                if charging_condition {
+                    // Create max elec_demand from grid to complete battery charging if battery conditions allow
+                    let mut elec_demand = -max_capacity * (threshold_charge - current_charge)
+                        / battery.get_charge_efficiency();
+                    if let Some(remaining_import_energy) = remaining_import_energy {
+                        elec_demand = max_of_2(elec_demand, -remaining_import_energy);
+                    };
 
-                        // Attempt charging battery and retrieving energy_accepted
-                        let energy_accepted =
-                            -battery.charge_discharge_battery(elec_demand, true.into(), simtime);
+                    // Attempt charging battery and retrieving energy_accepted
+                    let energy_accepted =
+                        -battery.charge_discharge_battery(elec_demand, true.into(), simtime);
 
-                        if let Some(remaining_import_energy) = &mut remaining_import_energy {
-                            *remaining_import_energy -= energy_accepted;
-                        };
+                    if let Some(remaining_import_energy) = &mut remaining_import_energy {
+                        *remaining_import_energy -= energy_accepted;
+                    };
 
-                        self.energy_into_battery_from_grid[t_idx]
-                            .fetch_add(energy_accepted, Ordering::SeqCst);
+                    self.energy_into_battery_from_grid[t_idx]
+                        .fetch_add(energy_accepted, Ordering::SeqCst);
 
-                        // Informing EnergyImport of imported electricity
-                        self.demand_not_met[t_idx].fetch_add(energy_accepted, Ordering::SeqCst);
-                    }
-                };
-            }
+                    // Informing EnergyImport of imported electricity
+                    self.demand_not_met[t_idx].fetch_add(energy_accepted, Ordering::SeqCst);
+                }
+            };
 
             total_charge += battery.get_state_of_charge() * max_capacity;
             total_max_capacity += max_capacity;
@@ -805,6 +847,13 @@ impl EnergySupply {
             )
         });
 
+        // Whether any battery is importing is decided before any battery exports, since
+        // exporting can take a battery below its grid charging threshold
+        let is_importing_from_grid = self.get_batteries()?.iter().any(|battery| {
+            self.is_charging_from_grid(battery, simtime)
+                .is_ok_and(|(charging, _, _)| charging)
+        });
+
         for battery in &self.get_batteries()? {
             // Current conditions of the battery
             let current_charge = battery.get_state_of_charge();
@@ -816,10 +865,8 @@ impl EnergySupply {
 
                 if let Some(threshold_charge) = threshold_charge {
                     if exporting_condition {
-                        for battery in self.get_batteries()? {
-                            if self.is_charging_from_grid(&battery, simtime)?.0 {
-                                bail!("Battery export conditions met while importing from grid")
-                            }
+                        if is_importing_from_grid {
+                            bail!("Battery export conditions met while importing from grid")
                         }
 
                         // Create max elec_supply for battery discharge to grid if conditions allow
@@ -1027,12 +1074,8 @@ impl EnergySupply {
         // supply_surplus is -ve by convention and demand_not_met is +ve
         // TODO (from Python): assumption made here that supply is done before demand, could
         // revise in future if more evidence becomes available.
-        let (charging_condition, _, can_charge_if_not_full) = if battery.is_grid_charging_possible()
-        {
-            self.is_charging_from_grid(&battery, simtime)?
-        } else {
-            (false, Default::default(), false)
-        };
+        let (charging_condition, _, can_charge_if_not_full) =
+            self.is_charging_from_grid(&battery, simtime)?;
 
         let mut supply_surplus = supply_surplus;
         if supply_surplus < 0. {
@@ -1174,8 +1217,10 @@ impl EnergySupplyBuilder {
         self
     }
 
-    pub fn build(self) -> EnergySupply {
-        self.energy_supply
+    pub fn build(self) -> anyhow::Result<EnergySupply> {
+        self.energy_supply.validate()?;
+
+        Ok(self.energy_supply)
     }
 
     // write other builder methods
@@ -1252,11 +1297,13 @@ mod tests {
     use crate::core::simulation_time::SimulationTime;
     use crate::core::simulation_time::SimulationTimeIterator;
     use crate::input::BatteryLocation;
+    use crate::warnings::ResultWithWarning;
     use approx::assert_relative_eq;
     use itertools::Itertools;
     use pretty_assertions::assert_eq;
     use rstest::*;
     use serde_json::json;
+    use std::convert::Infallible;
     use std::io::{BufReader, Cursor};
 
     #[fixture]
@@ -1268,11 +1315,35 @@ mod tests {
     fn energy_supply<'a>(simulation_time: SimulationTime) -> EnergySupply {
         let mut energy_supply =
             EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.iter().total_steps())
-                .build();
+                .build()
+                .unwrap();
         energy_supply.register_end_user_name("shower".into());
         energy_supply.register_end_user_name("bath".into());
 
         energy_supply
+    }
+
+    /// Build an ElectricBattery with the given battery_age, and otherwise fixed
+    /// parameters, for testing state-of-health-dependent behaviour (e.g. grid
+    /// charging/exporting decisions for a fully or partially degraded battery).
+    fn create_battery_with_age(
+        battery_age: f64,
+        simulation_time: SimulationTime,
+        external_conditions: Arc<ExternalConditions>,
+    ) -> ResultWithWarning<ElectricBattery, Infallible, String> {
+        ElectricBattery::new(
+            2.,
+            0.8,
+            battery_age,
+            0.001,
+            1.5,
+            1.5,
+            BatteryLocation::Inside,
+            true,
+            true,
+            simulation_time.step,
+            external_conditions,
+        )
     }
 
     #[fixture]
@@ -1434,7 +1505,8 @@ mod tests {
             EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.total_steps())
                 .with_tariff_data(tariff_data)
                 .with_tariff_info(tariff_info)
-                .build();
+                .build()
+                .unwrap();
 
         energy_supply
             .calc_energy_import_from_grid_to_battery(simulation_time.iter().current_iteration())
@@ -1447,7 +1519,87 @@ mod tests {
     }
 
     #[rstest]
-    #[ignore = "while migrating to 1.0.0a10"]
+    /// Test that a battery with no usable capacity (state of health 0, e.g.
+    /// battery_age 25) is never reported as charging, even though its state of
+    /// charge of 0 would otherwise read as "below threshold, keep charging" for
+    /// a healthy battery.
+    fn test_is_charging_from_grid_no_usable_capacity(
+        simulation_time: SimulationTime,
+        external_conditions: ExternalConditions,
+        tariff_data: TariffData,
+    ) {
+        let external_conditions = Arc::new(external_conditions);
+
+        let battery =
+            create_battery_with_age(25., simulation_time, external_conditions.clone()).unwrap();
+
+        let energy_supply =
+            EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.total_steps())
+                .with_electric_battery([(arcstr::literal!("battery"), battery)].into())
+                .with_tariff_info(EnergySupplyTariffInfo {
+                    tariff: arcstr::literal!("Variable Time of Day Tariff"),
+                    threshold_charges: Some(vec![0.8; 12]),
+                    threshold_prices: Some(vec![16.0; 12]),
+                })
+                .with_tariff_data(tariff_data)
+                .build()
+                .unwrap();
+
+        // // make another battery with same age as above
+        let battery = create_battery_with_age(25., simulation_time, external_conditions).unwrap();
+
+        let timestep = simulation_time.iter().current_iteration();
+
+        let (charging_condition, threshold_charge, can_charge_if_not_full) = energy_supply
+            .is_charging_from_grid(&battery, timestep)
+            .unwrap();
+
+        assert!(!charging_condition);
+        assert!(threshold_charge.is_none());
+        assert!(!can_charge_if_not_full);
+    }
+
+    #[rstest]
+    /// Tests that the full import from grid loop completes without error.
+    fn test_calc_energy_import_from_grid_to_battery_no_usable_capacity(
+        simulation_time: SimulationTime,
+        external_conditions: ExternalConditions,
+        tariff_data: TariffData,
+    ) {
+        let energy_supply =
+            EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.total_steps())
+                .with_electric_battery(
+                    [(
+                        arcstr::literal!("battery"),
+                        create_battery_with_age(25., simulation_time, external_conditions.into())
+                            .unwrap(),
+                    )]
+                    .into(),
+                )
+                .with_tariff_info(EnergySupplyTariffInfo {
+                    tariff: arcstr::literal!("Variable Time of Day Tariff"),
+                    threshold_charges: Some(vec![0.8; 12]),
+                    threshold_prices: Some(vec![16.0; 12]),
+                })
+                .with_tariff_data(tariff_data)
+                .build()
+                .unwrap();
+
+        for t_it in simulation_time.iter() {
+            energy_supply
+                .calc_energy_import_from_grid_to_battery(t_it)
+                .unwrap();
+            energy_supply.timestep_end().unwrap();
+        }
+
+        let (_, _, energy_into_battery_from_grid, _, state_of_charge) =
+            energy_supply.get_battery_energy_flows();
+
+        assert_eq!(energy_into_battery_from_grid, vec![0.; 8]);
+        assert_eq!(state_of_charge, vec![0.; 8]);
+    }
+
+    #[rstest]
     /// Test that the state of charge is 0 where there are no batteries
     fn test_calc_energy_export_from_battery_to_grid_no_battery(
         simulation_time: SimulationTime,
@@ -1461,7 +1613,8 @@ mod tests {
             EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.total_steps())
                 .with_tariff_data(tariff_data)
                 .with_export_tariff(export_tariff)
-                .build();
+                .build()
+                .unwrap();
 
         energy_supply
             .calc_energy_export_from_battery_to_grid(simulation_time.iter().current_iteration())
@@ -1494,7 +1647,8 @@ mod tests {
             .with_electric_battery(indexmap! {"battery".into() => elec_battery})
             .with_tariff_data(tariff_data.clone())
             .with_export_tariff(export_tariff)
-            .build();
+            .build()
+            .unwrap();
 
         let battery = &energy_supply.electric_batteries[0];
         battery.charge_discharge_battery(-100., None, simulation_time.iter().current_iteration());
@@ -1524,7 +1678,8 @@ mod tests {
             .with_electric_battery(indexmap! {"battery".into() => elec_battery})
             .with_tariff_data(tariff_data.clone())
             .with_export_tariff(export_tariff_custom)
-            .build();
+            .build()
+            .unwrap();
 
         let battery = &energy_supply.electric_batteries[0];
 
@@ -1553,7 +1708,8 @@ mod tests {
             .with_electric_battery(indexmap! {"battery".into() => elec_battery})
             .with_tariff_data(tariff_data)
             .with_export_tariff(export_tariff_custom)
-            .build();
+            .build()
+            .unwrap();
 
         let battery = &energy_supply.electric_batteries[0];
 
@@ -1590,7 +1746,8 @@ mod tests {
             .with_tariff_data(tariff_data)
             .with_export_tariff(export_tariff)
             .with_export_capable(false)
-            .build();
+            .build()
+            .unwrap();
 
         energy_supply
             .calc_energy_export_from_battery_to_grid(simulation_time.iter().current_iteration())
@@ -1602,7 +1759,6 @@ mod tests {
     }
 
     #[rstest]
-    #[ignore = "while migrating to 1.0.0a10"]
     fn test_calc_energy_export_from_battery_to_grid(
         tariff_data: TariffData,
         export_tariff: EnergySupplyExportTariff,
@@ -1628,7 +1784,8 @@ mod tests {
             .with_electric_battery(indexmap! {"battery".into() => elec_battery})
             .with_tariff_data(tariff_data)
             .with_export_tariff(export_tariff)
-            .build();
+            .build()
+            .unwrap();
 
         for t_it in simulation_time.iter() {
             energy_supply
@@ -1648,9 +1805,12 @@ mod tests {
         let expected_energy_into_battery_from_generation = [0.; 8];
         let expected_energy_out_of_battery = [0.; 8];
         let expected_energy_into_battery_from_grid = [0.; 8];
+        // Charged to 1.5 kWh of 1.76 kWh capacity (state of charge 0.852273). Export above the 0.8
+        // threshold requests 1.76 * (0.852273 - 0.8) / 0.8 ** 0.5 = 0.1028591270 kWh, which
+        // depletes 0.1028591270 / 0.8 ** 0.5 = 0.115 kWh, leaving 1.385 / 1.76 = 0.786932
         let expected_energy_into_grid_from_battery =
-            [-0.1168853715511253, 0., 0., 0., 0., 0., 0., 0.];
-        let expected_battery_state_of_charge = [0.7678965533433509; 8];
+            [-0.10285912696499032, 0., 0., 0., 0., 0., 0., 0.];
+        let expected_battery_state_of_charge = [0.7869318181818182; 8];
 
         for i in 0..expected_energy_into_battery_from_generation.len() {
             assert_relative_eq!(
@@ -1671,6 +1831,44 @@ mod tests {
                 expected_battery_state_of_charge[i]
             );
         }
+    }
+
+    #[rstest]
+    /// Tests that the export to grid loop completes without error.
+    fn test_calc_energy_export_from_battery_to_grid_no_usable_capacity(
+        tariff_data: TariffData,
+        simulation_time: SimulationTime,
+        external_conditions: ExternalConditions,
+    ) {
+        let external_conditions = Arc::new(external_conditions);
+
+        let battery =
+            create_battery_with_age(25., simulation_time, external_conditions.clone()).unwrap();
+
+        let energy_supply =
+            EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.total_steps())
+                .with_electric_battery([(arcstr::literal!("battery"), battery)].into())
+                .with_tariff_info(EnergySupplyTariffInfo {
+                    tariff: arcstr::literal!("Export Tariff"),
+                    threshold_charges: Some(vec![0.8; 12]),
+                    threshold_prices: Some(vec![5.0; 12]),
+                })
+                .with_tariff_data(tariff_data)
+                .build()
+                .unwrap();
+
+        for t_it in simulation_time.iter() {
+            energy_supply
+                .calc_energy_export_from_battery_to_grid(t_it)
+                .unwrap();
+            energy_supply.timestep_end().unwrap();
+        }
+
+        let (_, _, _, energy_into_grid_from_battery, battery_state_of_charge) =
+            energy_supply.get_battery_energy_flows();
+
+        assert_eq!(energy_into_grid_from_battery, vec![0.; 8]);
+        assert_eq!(battery_state_of_charge, vec![0.; 8]);
     }
 
     #[rstest]
@@ -1704,7 +1902,8 @@ mod tests {
                 .with_export_tariff(export_tariff)
                 .with_electric_battery(indexmap! {"battery".into() => battery})
                 .with_power_limit_export(0.5)
-                .build();
+                .build()
+                .unwrap();
 
         for t_it in simulation_time.iter() {
             energy_supply
@@ -1770,7 +1969,8 @@ mod tests {
                     indexmap! {"battery_a".into() => battery_a, "battery_b".into() => battery_b},
                 )
                 .with_power_limit_export(0.5)
-                .build();
+                .build()
+                .unwrap();
 
         for t_it in simulation_time.iter() {
             energy_supply
@@ -1851,7 +2051,7 @@ mod tests {
                 builder = builder.with_power_limit_export(power_limit_export);
             }
 
-            let mut supply = builder.build();
+            let mut supply = builder.build().unwrap();
 
             supply.register_end_user_name("PV".into());
             let shared_supply = Arc::new(RwLock::new(supply));
@@ -1950,7 +2150,8 @@ mod tests {
                 .with_electric_battery(indexmap! {"battery".into() => battery})
                 .with_power_limit_battery_import(0.5)
                 .with_tariff_data(tariff_data)
-                .build();
+                .build()
+                .unwrap();
 
         for t_it in simulation_time.iter() {
             energy_supply
@@ -1969,6 +2170,63 @@ mod tests {
 
         for (t_idx, expected_val) in expected.iter().enumerate() {
             assert_relative_eq!(energy_into_battery_from_grid[t_idx], expected_val);
+        }
+    }
+
+    #[rstest]
+    /// Test that a grid charge below the minimum charge rate is still accepted.
+    ///
+    /// The import cap holds each grid charge to 0.5 kW, below the 1 kW minimum charge rate,
+    /// which applies only to charging from on-site generation.
+    fn test_calc_energy_import_from_grid_to_battery_below_minimum_charge_rate(
+        simulation_time: SimulationTime,
+        external_conditions: ExternalConditions,
+        tariff_data: TariffData,
+    ) {
+        let battery = ElectricBattery::new(
+            10.,
+            0.8,
+            3.,
+            1.0,
+            10.,
+            10.,
+            BatteryLocation::Inside,
+            true,
+            false,
+            simulation_time.step,
+            external_conditions.into(),
+        )
+        .unwrap();
+
+        let energy_supply =
+            EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.total_steps())
+                .with_tariff_info(EnergySupplyTariffInfo {
+                    tariff: arcstr::literal!("Variable Time of Day Tariff"),
+                    threshold_charges: vec![0.8; 12].into(),
+                    threshold_prices: vec![16.0; 12].into(),
+                })
+                .with_electric_battery([(arcstr::literal!("battery"), battery)].into())
+                .with_power_limit_battery_import(0.5)
+                .with_tariff_data(tariff_data)
+                .build()
+                .unwrap();
+
+        for t_it in simulation_time.iter() {
+            energy_supply
+                .calc_energy_import_from_grid_to_battery(t_it)
+                .unwrap();
+            energy_supply.timestep_end().unwrap();
+        }
+
+        let (_, _, energy_into_battery_from_grid, _, _) = energy_supply.get_battery_energy_flows();
+
+        let expected = [0.5, 0.5, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0];
+        for (t_idx, expected_val) in expected.iter().enumerate() {
+            assert_relative_eq!(
+                energy_into_battery_from_grid[t_idx],
+                *expected_val,
+                max_relative = 1e-8
+            );
         }
     }
 
@@ -2021,7 +2279,8 @@ mod tests {
                 )
                 .with_power_limit_battery_import(0.5)
                 .with_tariff_data(tariff_data)
-                .build();
+                .build()
+                .unwrap();
 
         for t_it in simulation_time.iter() {
             energy_supply
@@ -2072,12 +2331,270 @@ mod tests {
                 .with_tariff_info(tariff_info)
                 .with_export_tariff(export_tariff)
                 .with_electric_battery(indexmap! {"battery".into() => battery})
-                .build();
+                .build()
+                .unwrap();
 
         for t_it in simulation_time.iter() {
             assert!(energy_supply
                 .calc_energy_export_from_battery_to_grid(t_it)
                 .is_err())
+        }
+    }
+
+    /// Build a charged ElectricBattery that can export to the grid.
+    fn create_charged_exporting_battery(
+        grid_charging_possible: Option<bool>,
+        simulation_time: SimulationTime,
+        external_conditions: Arc<ExternalConditions>,
+    ) -> ElectricBattery {
+        let grid_charging_possible = grid_charging_possible.unwrap_or(false);
+
+        let battery = ElectricBattery::new(
+            2.,
+            0.8,
+            3.,
+            0.001,
+            1.5,
+            1.5,
+            BatteryLocation::Inside,
+            grid_charging_possible,
+            true,
+            simulation_time.step,
+            external_conditions,
+        )
+        .unwrap();
+
+        let timestep = simulation_time.iter().current_iteration();
+
+        battery.charge_discharge_battery(-10., None, timestep);
+
+        battery
+    }
+
+    #[rstest]
+    /// Test that a battery able to export to the grid needs tariff data, even when it
+    /// cannot charge from the grid, because the export decision reads the export price
+    fn test_export_only_battery_requires_tariff_data(
+        simulation_time: SimulationTime,
+        external_conditions: ExternalConditions,
+    ) {
+        assert!(
+            EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.total_steps())
+                .with_electric_battery(
+                    [(
+                        arcstr::literal!("battery"),
+                        create_charged_exporting_battery(
+                            None,
+                            simulation_time,
+                            external_conditions.into()
+                        )
+                    )]
+                    .into()
+                )
+                .with_export_tariff(EnergySupplyExportTariff {
+                    tariff_export: arcstr::literal!("Export Tariff"),
+                    threshold_charges_export: Some(vec![0.8; 12]),
+                    threshold_prices_export: Some(vec![5.0; 12]),
+                })
+                .build()
+                .is_err()
+        );
+    }
+
+    #[rstest]
+    /// Test that a battery able to export to the grid but not charge from it exports
+    /// exactly as it would if grid charging were possible but not triggered
+    fn test_calc_energy_export_from_battery_to_grid_export_only_battery(
+        simulation_time: SimulationTime,
+        external_conditions: ExternalConditions,
+        tariff_data: TariffData,
+    ) {
+        let energy_supply =
+            EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.total_steps())
+                .with_tariff_data(tariff_data)
+                .with_export_tariff(EnergySupplyExportTariff {
+                    tariff_export: arcstr::literal!("Export Tariff"),
+                    threshold_charges_export: Some(vec![0.8; 12]),
+                    threshold_prices_export: Some(vec![5.0; 12]),
+                })
+                .with_electric_battery(
+                    [(
+                        arcstr::literal!("battery"),
+                        create_charged_exporting_battery(
+                            None,
+                            simulation_time,
+                            external_conditions.into(),
+                        ),
+                    )]
+                    .into(),
+                )
+                .build()
+                .unwrap();
+
+        for t_it in simulation_time.iter() {
+            energy_supply
+                .calc_energy_export_from_battery_to_grid(t_it)
+                .unwrap();
+            energy_supply.timestep_end().unwrap();
+        }
+
+        let (_, _, _, energy_into_grid_from_battery, battery_state_of_charge) =
+            energy_supply.get_battery_energy_flows();
+
+        // Same figures as test_calc_energy_export_from_battery_to_grid: the battery
+        // discharges down to the 0.8 export charge threshold in the first timestep
+        let expected_energy_into_grid_from_battery =
+            [-0.10285912696499032, 0., 0., 0., 0., 0., 0., 0.];
+
+        for i in 0..expected_energy_into_grid_from_battery.len() {
+            assert_relative_eq!(
+                energy_into_grid_from_battery[i],
+                expected_energy_into_grid_from_battery[i],
+                max_relative = 1e-8
+            );
+            assert_relative_eq!(
+                battery_state_of_charge[i],
+                0.7869318181818182,
+                max_relative = 1e-8
+            );
+        }
+    }
+
+    #[rstest]
+    /// Test that grid charging thresholds being met does not count as importing from
+    /// the grid for a battery that cannot charge from it, so its export goes ahead
+    fn test_calc_energy_export_from_battery_to_grid_export_only_battery_ignores_import(
+        simulation_time: SimulationTime,
+        external_conditions: ExternalConditions,
+        tariff_data: TariffData,
+    ) {
+        let energy_supply =
+            EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.total_steps())
+                .with_tariff_data(tariff_data)
+                .with_tariff_info(EnergySupplyTariffInfo {
+                    tariff: arcstr::literal!("Standard Tariff"),
+                    threshold_charges: Some(vec![0.9; 12]),
+                    threshold_prices: Some(vec![35.0; 12]),
+                })
+                .with_export_tariff(EnergySupplyExportTariff {
+                    tariff_export: arcstr::literal!("Export Tariff"),
+                    threshold_charges_export: Some(vec![0.8; 12]),
+                    threshold_prices_export: Some(vec![5.0; 12]),
+                })
+                .with_electric_battery(
+                    [(
+                        arcstr::literal!("battery"),
+                        create_charged_exporting_battery(
+                            None,
+                            simulation_time,
+                            external_conditions.into(),
+                        ),
+                    )]
+                    .into(),
+                )
+                .build()
+                .unwrap();
+
+        for t_it in simulation_time.iter() {
+            energy_supply
+                .calc_energy_export_from_battery_to_grid(t_it)
+                .unwrap();
+            energy_supply.timestep_end().unwrap();
+        }
+
+        let (_, _, energy_into_battery_from_grid, energy_into_grid_from_battery, _) =
+            energy_supply.get_battery_energy_flows();
+
+        // As in test_calc_energy_export_from_battery_to_grid
+        let expected_energy_into_grid_from_battery =
+            [-0.10285912696499032, 0., 0., 0., 0., 0., 0., 0.];
+        for i in 0..expected_energy_into_grid_from_battery.len() {
+            assert_eq!(energy_into_battery_from_grid[i], 0.);
+            assert_relative_eq!(
+                energy_into_grid_from_battery[i],
+                expected_energy_into_grid_from_battery[i],
+                max_relative = 1e-8
+            );
+        }
+    }
+
+    /// Export from two charged batteries, only one of which can charge from the grid.
+    ///
+    /// Both start above the 0.75 grid charging threshold, so neither is importing, and
+    /// both export down to the 0.5 export threshold. Exporting takes the grid-charging
+    /// battery below its grid charging threshold while import is cheap enough to charge.
+    fn energy_into_grid_from_two_batteries(grid_charging_first: bool) -> Vec<f64> {
+        let simulation_time = simulation_time();
+        let external_conditions = Arc::new(external_conditions(simulation_time));
+
+        let battery_grid_charging = create_charged_exporting_battery(
+            true.into(),
+            simulation_time,
+            external_conditions.clone(),
+        );
+        let battery_export_only =
+            create_charged_exporting_battery(None, simulation_time, external_conditions);
+        let batteries: IndexMap<ArcStr, ElectricBattery> = if grid_charging_first {
+            indexmap! {arcstr::literal!("grid_charging") => battery_grid_charging, arcstr::literal!("export_only") => battery_export_only}
+        } else {
+            indexmap! {arcstr::literal!("export_only") => battery_export_only, arcstr::literal!("grid_charging") => battery_grid_charging}
+        };
+
+        let energy_supply =
+            EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.total_steps())
+                .with_tariff_data(tariff_data(simulation_time))
+                .with_tariff_info(EnergySupplyTariffInfo {
+                    tariff: arcstr::literal!("Standard Tariff"),
+                    threshold_charges: Some(vec![0.75; 12]),
+                    threshold_prices: Some(vec![35.0; 12]),
+                })
+                .with_export_tariff(EnergySupplyExportTariff {
+                    tariff_export: arcstr::literal!("Export Tariff"),
+                    threshold_charges_export: Some(vec![0.5; 12]),
+                    threshold_prices_export: Some(vec![5.0; 12]),
+                })
+                .with_electric_battery(batteries)
+                .build()
+                .unwrap();
+
+        for t_it in simulation_time.iter() {
+            energy_supply
+                .calc_energy_export_from_battery_to_grid(t_it)
+                .unwrap();
+            energy_supply.timestep_end().unwrap();
+        }
+
+        energy_supply.get_battery_energy_flows().3
+    }
+
+    /// Both batteries export from the same charge above the 0.5 export threshold in the first
+    /// timestep, whichever is listed first: 1.76 * (0.852273 - 0.5) / 0.8 ** 0.5 = 0.6931811
+    /// kWh each
+    const EXPECTED_ENERGY_INTO_GRID_FROM_TWO_BATTERIES: [f64; 8] =
+        [-1.3863621460498696, 0., 0., 0., 0., 0., 0., 0.];
+
+    #[rstest]
+    /// Test that a battery's own export taking it below its grid charging threshold
+    /// does not count as importing from the grid when a later battery exports
+    fn test_calc_energy_export_from_battery_to_grid_grid_charging_battery_first() {
+        let energy_into_grid_from_battery = energy_into_grid_from_two_batteries(true);
+        for (actual, expected) in energy_into_grid_from_battery
+            .iter()
+            .zip(EXPECTED_ENERGY_INTO_GRID_FROM_TWO_BATTERIES.iter())
+        {
+            assert_relative_eq!(actual, expected, max_relative = 1e-8);
+        }
+    }
+
+    #[rstest]
+    /// Test that two batteries export the same when listed in the other order
+    fn test_calc_energy_export_from_battery_to_grid_grid_charging_battery_second() {
+        let energy_into_grid_from_battery = energy_into_grid_from_two_batteries(false);
+        for (actual, expected) in energy_into_grid_from_battery
+            .iter()
+            .zip(EXPECTED_ENERGY_INTO_GRID_FROM_TWO_BATTERIES.iter())
+        {
+            assert_relative_eq!(actual, expected, max_relative = 1e-8);
         }
     }
 
@@ -2414,7 +2931,6 @@ mod tests {
     }
 
     #[rstest]
-    #[ignore = "while migrating to 1.0.0a10"]
     /// Tests for EnergySupply battery with grid_charging, tariffs, and priority
     fn test_battery_with_grid_charging_and_priority(
         simulation_time: SimulationTime,
@@ -2438,7 +2954,8 @@ mod tests {
             .with_tariff_info(tariff_info)
             .with_tariff_data(tariff_data.clone())
             .with_priority(vec!["ElectricBattery", "diverter"])
-            .build();
+            .build()
+            .unwrap();
 
         assert_eq!(energy_supply.tariff_data, Some(tariff_data));
         assert_eq!(energy_supply.get_batteries().unwrap().len(), 1);
@@ -2455,15 +2972,15 @@ mod tests {
                 .get_battery_charge_efficiency(None)
                 .unwrap()
                 .unwrap(),
-            0.8_f64.powf(0.5) * battery_state_of_health * 1.
-        ); // one way efficiency * state of health * air_temp_capacity_factor
+            0.8_f64.powf(0.5) // one-way efficiency
+        );
         assert_eq!(
             energy_supply
                 .get_battery_discharge_efficiency(None)
                 .unwrap()
                 .unwrap(),
-            0.8_f64.powf(0.5) * battery_state_of_health * 1.
-        ); // one way efficiency * state of health * air_temp_capacity_factor
+            0.8_f64.powf(0.5) // one-way efficiency
+        );
         assert_eq!(
             energy_supply
                 .get_battery_max_discharge(0.7, None)
@@ -2489,7 +3006,9 @@ mod tests {
             (false, Some(0.8), false), // elec_price/efficiency=24.1577282 !< 16
             (false, Some(0.8), false), // elec_price/efficiency=17.394483375 !< 16
         ];
-        let expected_energy_import_from_grid = vec![1.788854381999832, 0., 0., 0., 0., 0., 0., 0.];
+        // Charging from empty to the 0.8 threshold stores 1.76 * 0.8 = 1.408 kWh, drawing
+        // 1.408 / 0.8 ** 0.5 = 1.5741918562 kWh from the grid
+        let expected_energy_import_from_grid = vec![1.5741918561598522, 0., 0., 0., 0., 0., 0., 0.];
         let expected_energy_export_to_grid = vec![0.; 8];
         let expected_diverted_energy = [0.; 8];
         let expected_generated_energy_into_battery = vec![0.; 8];
@@ -2549,7 +3068,8 @@ mod tests {
             .with_electric_battery(indexmap! {"ElectricBattery".into() => elec_battery})
             .with_tariff_info(tariff_info)
             .with_tariff_data(tariff_data)
-            .build();
+            .build()
+            .unwrap();
 
         for t_idx in simulation_time.iter() {
             energy_supply
@@ -2586,7 +3106,8 @@ mod tests {
             EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.iter().total_steps());
         let energy_supply = builder
             .with_electric_battery(indexmap! {"ElectricBattery".into() => elec_battery})
-            .build();
+            .build()
+            .unwrap();
 
         for t_idx in simulation_time.iter() {
             energy_supply
@@ -2659,7 +3180,6 @@ mod tests {
     }
 
     #[rstest]
-    #[ignore = "while migrating to 1.0.0a10"]
     fn test_calc_energy_import_export_betafactor(
         external_conditions: ExternalConditions,
         simulation_time: SimulationTime,
@@ -2679,7 +3199,8 @@ mod tests {
             EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.iter().total_steps());
         let energy_supply = builder
             .with_electric_battery(indexmap! {"ElectricBattery".into() => elec_battery})
-            .build();
+            .build()
+            .unwrap();
 
         let energy_supply = Arc::new(RwLock::new(energy_supply));
 
@@ -2719,14 +3240,14 @@ mod tests {
                     .map(|x| x.load(Ordering::SeqCst))
                     .collect_vec(),
                 vec![
-                    15.256924949254948,
-                    34.59889302603037,
-                    52.991809292243516,
-                    63.07009986960006,
+                    15.155117668666573,
+                    34.55359565536937,
+                    52.950998368372574,
+                    63.03377539251917,
                     -2.842170943040401e-14,
-                    99.5880926222444,
-                    124.3891811736907,
-                    140.57522007095577
+                    99.52890300845279,
+                    124.36631603697998,
+                    140.5429491379045,
                 ]
             );
 
@@ -2737,7 +3258,7 @@ mod tests {
                     .map(|x| x.load(Ordering::SeqCst))
                     .collect_vec(),
                 vec![
-                    -14.016897653541719,
+                    -14.582949016875158,
                     -24.59889302603037,
                     -32.991809292243516,
                     -73.07009986960004,
@@ -2765,22 +3286,35 @@ mod tests {
             assert_eq!(
                 energy_supply.get_grid_to_consumption(),
                 vec![
-                    15.256924949254948,
-                    34.59889302603037,
-                    52.991809292243516,
-                    63.07009986960006,
+                    15.155117668666573,
+                    34.55359565536937,
+                    52.950998368372574,
+                    63.03377539251917,
                     -2.842170943040401e-14,
-                    99.5880926222444,
-                    124.3891811736907,
-                    140.57522007095577,
+                    99.52890300845279,
+                    124.36631603697998,
+                    140.5429491379045,
                 ]
             );
 
             assert_eq!(
                 energy_supply.get_battery_energy_flows(),
                 (
-                    vec![2.2431023464582824, 0., 0., 0., 0., 0., 0., 0.,],
-                    vec![-1.0030750507450579, -0., 0., 0., 0., 0., 0., 0.,],
+                    // The outside battery takes its 1.5 kWh maximum charge at 0 °C, drawing
+                    // 1.5 / 0.8 ** 0.5 = 1.6770509831 kWh, then discharges down to the 0.264704 kWh made
+                    // inaccessible by cold. Charging time is then used up (timestep_end is not called), so
+                    // it does not recharge, and the inaccessible energy is released as the air warms.
+                    vec![1.6770509831248424, 0., 0., 0., 0., 0., 0., 0.,],
+                    vec![
+                        -1.104882331333432,
+                        -0.04529737066099971,
+                        -0.040810923870944114,
+                        -0.03632447708088869,
+                        0.,
+                        -0.05918961379161022,
+                        -0.022865136710721864,
+                        -0.03227093305127708,
+                    ],
                     vec![0.; 8],
                     vec![0.; 8],
                     vec![0.; 8]
@@ -2867,14 +3401,14 @@ mod tests {
                     .map(|x| x.load(Ordering::SeqCst))
                     .collect_vec(),
                 vec![
-                    47.77692494925496,
-                    103.7966790780911,
-                    158.97542787673055,
-                    189.21029960880017,
+                    47.67511766866659,
+                    103.75138170743011,
+                    158.9346169528596,
+                    189.1739751317193,
                     -8.526512829121202e-14,
-                    298.7642778667332,
-                    373.1675435210721,
-                    421.7256602128673
+                    298.7050882529416,
+                    373.1446783843614,
+                    421.693389279816,
                 ]
             );
 
@@ -2885,7 +3419,7 @@ mod tests {
                     .map(|x| x.load(Ordering::SeqCst))
                     .collect_vec(),
                 vec![
-                    -36.53689765354172,
+                    -37.10294901687516,
                     -63.79667907809112,
                     -88.97542787673055,
                     -209.21029960880014,
@@ -2986,7 +3520,7 @@ mod tests {
             .with_electric_battery(elec_batteries)
             .with_priority(priority);
 
-        let energy_supply = Arc::new(RwLock::new(builder.build()));
+        let energy_supply = Arc::new(RwLock::new(builder.build().unwrap()));
 
         let _shower_connection = EnergySupply::connection(energy_supply.clone(), "shower").unwrap();
         let _bath_connection = EnergySupply::connection(energy_supply.clone(), "bath").unwrap();
@@ -3127,7 +3661,6 @@ mod tests {
     // skipping python's test_is_charging_from_grid_exception as in rust is_charging_from_grid requires a battery to be passed in
 
     #[rstest]
-    #[ignore = "while migrating to 1.0.0a10"]
     /// Test that the battery state of charge is correct after calling calc_energy_import_from_grid_to_battery
     fn test_calc_energy_import_from_grid_to_battery_multiple_items(
         external_conditions: ExternalConditions,
@@ -3156,7 +3689,7 @@ mod tests {
         builder = builder
             .with_electric_battery(indexmap! {"A".into() => battery_a, "B".into() => battery_b})
             .with_priority(vec!["B", "A"]);
-        let energy_supply = Arc::new(RwLock::new(builder.build()));
+        let energy_supply = Arc::new(RwLock::new(builder.build().unwrap()));
 
         let shower_connection = EnergySupply::connection(energy_supply.clone(), "shower").unwrap();
         shower_connection
@@ -3171,9 +3704,10 @@ mod tests {
             .calc_energy_import_from_grid_to_battery(simtime.iter().current_iteration())
             .unwrap();
 
+        // Each battery accepts its 1.5 kWh maximum charge of 1.76 kWh capacity: 1.5 / 1.76
         assert_relative_eq!(
             energy_supply.read().get_battery_energy_flows().4[0],
-            0.806089034373128
+            0.8522727272727273
         );
         assert_relative_eq!(
             energy_supply
@@ -3191,7 +3725,7 @@ mod tests {
                 .get("B")
                 .unwrap()
                 .get_state_of_charge(),
-            0.7599053414735286
+            0.8522727272727273
         );
     }
 
@@ -3209,7 +3743,7 @@ mod tests {
         let mut builder =
             EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps());
         builder = builder.with_priority(vec!["A", "C", "B"]);
-        let energy_supply = builder.build();
+        let energy_supply = builder.build().unwrap();
 
         assert_eq!(
             energy_supply
@@ -3250,7 +3784,7 @@ mod tests {
                 .with_electric_battery(indexmap! {"ElectricBattery".into() => battery})
                 .with_priority(vec!["diverter", "ElectricBattery"]);
 
-        let energy_supply = builder.build();
+        let energy_supply = builder.build().unwrap();
 
         assert_eq!(
             energy_supply
@@ -3276,7 +3810,9 @@ mod tests {
     #[rstest]
     fn test_no_battery(simulation_time: SimulationTime) {
         let energy_supply =
-            EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.total_steps()).build();
+            EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.total_steps())
+                .build()
+                .unwrap();
 
         assert!(!energy_supply.has_battery().unwrap());
         assert!(energy_supply.get_battery_max_capacity().unwrap().is_none());
@@ -3299,7 +3835,6 @@ mod tests {
     }
 
     #[rstest]
-    #[ignore = "while migrating to 1.0.0a10"]
     fn test_battery_specified_or_not(external_conditions: ExternalConditions) {
         let simtime = SimulationTime::new(0.0, 4.0, 1.0);
         let battery_a = create_elec_battery(
@@ -3319,7 +3854,8 @@ mod tests {
         let energy_supply = EnergySupplyBuilder::new(FuelType::MainsGas, simtime.total_steps())
             .with_electric_battery(indexmap! {"A".into() => battery_a, "B".into() => battery_b})
             .with_priority(vec!["B", "A"])
-            .build();
+            .build()
+            .unwrap();
 
         // Battery not specified
         assert!(energy_supply.get_battery_charge_efficiency(None).is_err());
@@ -3336,7 +3872,8 @@ mod tests {
                 ),)
                 .unwrap()
                 .unwrap(),
-            0.6687167004967052
+            // One-way efficiency 0.8 ** 0.5
+            0.8944271909999159
         );
         assert_relative_eq!(
             energy_supply
@@ -3345,7 +3882,7 @@ mod tests {
                 ),)
                 .unwrap()
                 .unwrap(),
-            0.6687167004967052
+            0.8944271909999159
         );
         assert_relative_eq!(
             energy_supply
@@ -3364,7 +3901,7 @@ mod tests {
         let mut builder =
             EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.iter().total_steps());
         builder = builder.with_export_capable(false);
-        let energy_supply = builder.build();
+        let energy_supply = builder.build().unwrap();
         let shared_supply = Arc::new(RwLock::new(energy_supply));
         let energy_connection_1 =
             EnergySupply::connection(shared_supply.clone(), "shower").unwrap();
@@ -3427,7 +3964,7 @@ mod tests {
                 builder =
                     builder.with_electric_battery(indexmap! {"ElectricBattery".into() => battery});
             }
-            let energy_supply = builder.build();
+            let energy_supply = builder.build().unwrap();
             let shared_supply = Arc::new(RwLock::new(energy_supply));
             let conn = EnergySupply::connection(shared_supply.clone(), "PV").unwrap();
 

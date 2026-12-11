@@ -3580,7 +3580,9 @@ mod tests {
             .unwrap_or_else(|| "WaterHeating".to_string());
         let simulation_time = simulation_time();
         let energy_supply: Arc<RwLock<EnergySupply>> = Arc::new(RwLock::new(
-            EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps()).build(),
+            EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps())
+                .build()
+                .unwrap(),
         ));
         let external_conditions = external_conditions(simulation_time);
         let energy_supply_connection: EnergySupplyConnection =
@@ -5242,7 +5244,8 @@ mod tests {
 
         let energy_supply: Arc<RwLock<EnergySupply>> = Arc::new(RwLock::new(
             EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time_iterator.total_steps())
-                .build(),
+                .build()
+                .unwrap(),
         ));
 
         let energy_supply_connection: EnergySupplyConnection =
@@ -6374,7 +6377,8 @@ mod tests {
 
         let energy_supply: Arc<RwLock<EnergySupply>> = Arc::new(RwLock::new(
             EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time_iterator.total_steps())
-                .build(),
+                .build()
+                .unwrap(),
         ));
 
         let energy_supply_connection: EnergySupplyConnection =
@@ -6771,7 +6775,9 @@ mod tests {
         ) -> Arc<RwLock<HeatBatteryPcm>> {
             let simulation_time = simulation_time();
             let energy_supply = Arc::new(RwLock::new(
-                EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps()).build(),
+                EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps())
+                    .build()
+                    .unwrap(),
             ));
             let external_conditions = external_conditions(simulation_time);
             let energy_supply_connection =
@@ -7004,7 +7010,9 @@ mod tests {
         ) -> Arc<RwLock<HeatBatteryPcm>> {
             // Create a battery in new-format mode with given sources and initial temp.
             let energy_supply = Arc::new(RwLock::new(
-                EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps()).build(),
+                EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps())
+                    .build()
+                    .unwrap(),
             ));
             let external_conditions = external_conditions(simulation_time);
             let energy_supply_connection =
@@ -7680,7 +7688,8 @@ mod tests {
                 // Create a battery in new-format mode with given sources and initial temp.
                 let energy_supply = Arc::new(RwLock::new(
                     EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps())
-                        .build(),
+                        .build()
+                        .unwrap(),
                 ));
                 let external_conditions = external_conditions(simulation_time);
                 let energy_supply_connection =
@@ -8049,7 +8058,9 @@ mod tests {
             temp_internal_air_callback: TempInternalAirFn,
         ) -> Arc<RwLock<HeatBatteryPcm>> {
             let energy_supply = Arc::new(RwLock::new(
-                EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps()).build(),
+                EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps())
+                    .build()
+                    .unwrap(),
             ));
             let external_conditions = external_conditions(simulation_time);
             let energy_supply_connection =
@@ -8303,7 +8314,8 @@ mod tests {
                     FuelType::MainsGas,
                     simulation_time_iterator.total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             ));
             let energy_supply_connection =
                 EnergySupply::connection(energy_supply.clone(), "MaxTempValidation").unwrap();

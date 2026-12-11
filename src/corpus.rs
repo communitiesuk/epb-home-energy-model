@@ -775,7 +775,7 @@ pub fn calc_htc_hlp<T: InputForCalcHtcHlp>(
         &simtime.iter(),
     )?);
     let energy_supply_unmet_demand =
-        EnergySupplyBuilder::new(FuelType::UnmetDemand, simtime.iter().total_steps()).build();
+        EnergySupplyBuilder::new(FuelType::UnmetDemand, simtime.iter().total_steps()).build()?;
     let mut energy_supplies: IndexMap<ArcStr, Arc<RwLock<EnergySupply>>> = [(
         arcstr::literal!("_unmet_demand"),
         Arc::new(RwLock::new(energy_supply_unmet_demand)),
@@ -785,7 +785,7 @@ pub fn calc_htc_hlp<T: InputForCalcHtcHlp>(
         energy_supplies.insert(
             name.into(),
             Arc::new(RwLock::new(
-                EnergySupplyBuilder::new(data.fuel, simtime.iter().total_steps()).build(),
+                EnergySupplyBuilder::new(data.fuel, simtime.iter().total_steps()).build()?,
             )),
         );
     }
@@ -4088,7 +4088,7 @@ fn energy_supplies_from_input(
                 FuelType::UnmetDemand,
                 simulation_time_iterator.total_steps(),
             )
-            .build(),
+            .build()?,
         )),
     );
     supplies.insert(
@@ -4098,7 +4098,7 @@ fn energy_supplies_from_input(
                 FuelType::EnergyFromEnvironment,
                 simulation_time_iterator.total_steps(),
             )
-            .build(),
+            .build()?,
         )),
     );
     for (name, supply) in input {
@@ -4220,7 +4220,7 @@ fn energy_supply_from_input(
             builder = builder.with_power_limit_battery_import(*power_limit_battery_import);
         }
 
-        builder.build()
+        builder.build()?
     })))
 }
 

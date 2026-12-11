@@ -4102,7 +4102,8 @@ mod tests {
             FuelType::Electricity,
             simulation_time_for_storage_tank.iter().total_steps(),
         )
-        .build();
+        .build()
+        .unwrap();
 
         Arc::new(RwLock::new(energy_supply))
     }
@@ -4245,7 +4246,8 @@ mod tests {
                 FuelType::Electricity,
                 simulation_time_for_storage_tank.iter().total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ));
         let energy_supply_connection =
             EnergySupply::connection(energy_supply.clone(), "immersion2").unwrap();
@@ -4566,7 +4568,8 @@ mod tests {
                 FuelType::Electricity,
                 simulation_time_for_solar_thermal.total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ));
         let energy_supply_conn =
             EnergySupply::connection(energy_supply.clone(), "solarthermal").unwrap();
@@ -6033,7 +6036,8 @@ mod tests {
                 FuelType::Electricity,
                 simulation_time_for_storage_tank.iter().total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ));
         let control_min_schedule = [
             Some(52.),
@@ -6537,7 +6541,8 @@ mod tests {
             FuelType::MainsGas,
             simulation_time_for_immersion_heater.iter().total_steps(),
         )
-        .build();
+        .build()
+        .unwrap();
         let energy_supply_connection =
             EnergySupply::connection(Arc::new(RwLock::new(energy_supply)), "shower").unwrap();
         let timestep = simulation_time_for_immersion_heater.step;
@@ -7006,7 +7011,8 @@ mod tests {
                     .iter()
                     .total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ))
     }
 
@@ -7021,7 +7027,8 @@ mod tests {
                     .iter()
                     .total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ))
     }
 
@@ -7443,7 +7450,8 @@ mod tests {
                     .iter()
                     .total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ));
         let energy_supply_for_smart_hot_water_tank_pump_1 = Arc::from(RwLock::from(
             EnergySupplyBuilder::new(
@@ -7452,7 +7460,8 @@ mod tests {
                     .iter()
                     .total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ));
 
         let energy_supply_for_smart_hot_water_tank_immersion_2 = Arc::from(RwLock::from(
@@ -7462,7 +7471,8 @@ mod tests {
                     .iter()
                     .total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ));
         let energy_supply_for_smart_hot_water_tank_pump_2 = Arc::from(RwLock::from(
             EnergySupplyBuilder::new(
@@ -7471,7 +7481,8 @@ mod tests {
                     .iter()
                     .total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ));
 
         let smart_hot_water_tank = create_smart_hot_water_tank_with_defaults(

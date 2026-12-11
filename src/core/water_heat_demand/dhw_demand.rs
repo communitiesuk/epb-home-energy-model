@@ -1407,12 +1407,14 @@ pub mod tests {
 
         let electricity_supply = Arc::new(RwLock::new(
             EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.iter().total_steps())
-                .build(),
+                .build()
+                .unwrap(),
         ));
 
         let unmet_demand = Arc::new(RwLock::new(
             EnergySupplyBuilder::new(FuelType::UnmetDemand, simulation_time.iter().total_steps())
-                .build(),
+                .build()
+                .unwrap(),
         ));
 
         let energy_supplies = IndexMap::from([
