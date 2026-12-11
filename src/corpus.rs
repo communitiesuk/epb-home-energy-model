@@ -8651,10 +8651,7 @@ mod tests {
                 .unwrap()
                 .as_object_mut()
                 .unwrap()
-                .insert(
-                    name.to_string(),
-                    Value::Array(vec![single_value; 8760].into()),
-                );
+                .insert(name.to_string(), Value::Array(vec![single_value; 8760]));
         }
 
         input_json

@@ -7476,7 +7476,7 @@ mod tests {
                     temp_outlet: 35.,
                     temp_source: temp_test,
                     temp_test,
-                    test_letter: test_letter.into(),
+                    test_letter,
                 },
             )
             .collect();
