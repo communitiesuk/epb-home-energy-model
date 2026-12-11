@@ -3853,7 +3853,7 @@ impl SolarThermalSystem {
             timestep,
         );
 
-        if solar_irradiance == 0. {
+        if relative_eq!(solar_irradiance, 0., epsilon = 1e-10) {
             self.heat_output_collector_loop
                 .store(Default::default(), Ordering::SeqCst);
             return 0.;
@@ -3935,7 +3935,11 @@ impl SolarThermalSystem {
 
         // Eq 59 and 60 to calculate auxiliary energy - note that the if condition
         // is the wrong way round in BS EN 15316-4-3:2017
-        let auxiliary_energy_consumption = if self.energy_supplied.load(Ordering::SeqCst) == 0. {
+        let auxiliary_energy_consumption = if relative_eq!(
+            self.energy_supplied.load(Ordering::SeqCst),
+            0.,
+            epsilon = 1e-10
+        ) {
             self.power_pump_control * self.simulation_timestep
         } else {
             (self.power_pump_control + self.power_pump) * self.simulation_timestep
