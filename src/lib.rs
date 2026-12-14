@@ -587,6 +587,10 @@ pub static UNITS_MAP: LazyLock<IndexMap<&'static str, &'static str>> = LazyLock:
         ("internal air temp", "[deg C]"),
         ("space heat demand", "[kWh]"),
         ("space cool demand", "[kWh]"),
+        ("space heat demand unmet", "[kWh]"),
+        ("space cool demand unmet", "[kWh]"),
+        ("space heat demand unmet incremental", "[kWh]"),
+        ("space cool demand unmet incremental", "[kWh]"),
         (
             "hot water volume required from hot water source",
             "[litres]",
@@ -934,6 +938,31 @@ fn write_core_output_file_summary(
         ),
     ))?;
     writer.write_record(&blank_line)?;
+    writer.write_record(["Unmet Demand Summary"])?;
+    writer.write_record(["", "", "Total"])?;
+    writer.serialize((
+        "Space heat demand unmet incremental",
+        "kWh/m2",
+        format_value(
+            &output
+                .summary
+                .space_heat_demand_unmet_incremental_total_by_floor_area()
+                .into(),
+            &mut buf,
+        ),
+    ))?;
+    writer.serialize((
+        "Space cool demand unmet incremental",
+        "kWh/m2",
+        format_value(
+            &output
+                .summary
+                .space_cool_demand_unmet_incremental_total_by_floor_area()
+                .into(),
+            &mut buf,
+        ),
+    ))?;
+    writer.write_record(&blank_line)?;
     writer.write_record(["Energy Supply Summary"])?;
     writer.write_record(["", "kWh", "timestep", "month", "day", "hour of day"])?;
 
@@ -948,7 +977,7 @@ fn write_core_output_file_summary(
     ))?;
     writer.write_record(&blank_line)?;
 
-    let mut header_row = vec!["".to_owned(), "Total".to_owned()];
+    let mut header_row = vec!["".to_owned(), "".to_owned()];
     header_row.extend(output.summary.energy_supply.keys().map(|x| x.to_string()));
     writer.write_record(&header_row)?;
     let fields = [
@@ -1541,6 +1570,8 @@ fn write_core_output_file_ventilation_detailed(
         "Air mass flow rate leaving through vents (openings in the external envelope)",
         "Air mass flow rate entering through envelope leakage",
         "Air mass flow rate leaving through envelope leakage",
+        "Air mass flow rate entering through stopped fans",
+        "Air mass flow rate leaving through stopped fans",
         "Air mass flow rate entering through combustion appliances",
         "Air mass flow rate leaving through combustion appliances",
         "Air mass flow rate entering through passive or hybrid duct",
@@ -1560,6 +1591,8 @@ fn write_core_output_file_ventilation_detailed(
         "[ACH]",
         "[Celsius]",
         "[Pa]",
+        "[kg/h]",
+        "[kg/h]",
         "[kg/h]",
         "[kg/h]",
         "[kg/h]",
