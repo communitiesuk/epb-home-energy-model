@@ -1841,3 +1841,5 @@ static CORE_SCHEMA_VALIDATOR: LazyLock<Validator> = LazyLock::new(|| {
     let schema = serde_json::from_str(include_str!("../schemas/core-input.schema.json")).unwrap();
     jsonschema::validator_for(&schema).unwrap()
 });
+
+// skipping tests for writing output files as this is well enough tested in e2e tests
