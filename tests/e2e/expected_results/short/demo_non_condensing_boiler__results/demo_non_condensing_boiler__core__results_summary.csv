@@ -3,11 +3,16 @@ Energy Demand Summary
 Space heat demand,kWh/m2,0.1409398426
 Space cool demand,kWh/m2,0.0
 
+Unmet Demand Summary
+,,Total
+Space heat demand unmet incremental,kWh/m2,0.001480724729
+Space cool demand unmet incremental,kWh/m2,0.0
+
 Energy Supply Summary
 ,kWh,timestep,month,day,hour of day
 Peak consumption (electricity),1.873591407,4,JAN,1,4.0
 
-,Total,_unmet_demand,_energy_from_environment,mains elec,mains gas
+,,_unmet_demand,_energy_from_environment,mains elec,mains gas
 Consumption,kWh,0.2369159566,0.0,3.354987451,35.77375055
 Generation,kWh,0.0,0.0,0.0,0.0
 Generation to consumption (immediate excl. diverter),kWh,0.0,0.0,0.0,0.0

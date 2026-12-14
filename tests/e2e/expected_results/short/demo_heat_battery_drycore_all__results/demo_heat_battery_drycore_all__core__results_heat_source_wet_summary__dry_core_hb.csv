@@ -1,29 +1,29 @@
 Overall
-energy_output_required,kWh,0.9731842606
-time_running,secs,0.144625479
+energy_output_required,kWh,4.414955392
+time_running,secs,0.6413555081
 unmet_demand,kWh,0.0
-energy_delivered_HB,kWh,0.9731842606
+energy_delivered_HB,kWh,4.414955392
 energy_delivered_backup,kWh,0.0
-energy_delivered_total,kWh,0.9731842606
-energy_charged_during_service,kWh,0.856970679
-energy_for_fans,kWh,0.001590880269
-energy_lost,kWh,0.02740404915
+energy_delivered_total,kWh,4.414955392
+energy_charged_during_service,kWh,3.940996901
+energy_for_fans,kWh,0.007054910589
+energy_lost,kWh,0.1562162705
 
 auxiliary
-energy_aux,kWh,0.5812065172
-non_service_energy_lost,kWh,6.85074888
-non_service_charge,kWh,22.0640573
+energy_aux,kWh,0.5990887983
+non_service_energy_lost,kWh,8.696535514
+non_service_charge,kWh,29.44908995
 
 dry_core_hb_water_heating: hw cylinder
-energy_output_required,kWh,0.2491498788
-time_running,secs,0.03656792606
+energy_output_required,kWh,3.690921011
+time_running,secs,0.5332979551
 unmet_demand,kWh,0.0
-energy_delivered_HB,kWh,0.2491498788
+energy_delivered_HB,kWh,3.690921011
 energy_delivered_backup,kWh,0.0
-energy_delivered_total,kWh,0.2491498788
-energy_charged_during_service,kWh,0.1151032665
-energy_for_fans,kWh,0.0004022471866
-energy_lost,kWh,0.00957101848
+energy_delivered_total,kWh,3.690921011
+energy_charged_during_service,kWh,3.199129488
+energy_for_fans,kWh,0.005866277506
+energy_lost,kWh,0.1383832398
 
 dry_core_hb_space_heating: space_heat_system_livingroom
 energy_output_required,kWh,0.0
