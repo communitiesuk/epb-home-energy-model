@@ -3834,6 +3834,8 @@ impl From<VentilationDetailedResult> for Vec<StringOrNumber> {
             value.qm_out_through_vents.into(),
             value.qm_in_through_leaks.into(),
             value.qm_out_through_leaks.into(),
+            value.qm_in_through_stopped_fans.into(),
+            value.qm_out_through_stopped_fans.into(),
             value.qm_in_through_comb.into(),
             value.qm_out_through_comb.into(),
             value.qm_in_through_passive_hybrid_ducts.into(),
