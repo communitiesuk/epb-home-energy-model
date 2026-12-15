@@ -136,7 +136,6 @@ use itertools::Itertools;
 use ordered_float::OrderedFloat;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
-use serde_enum_str::{Deserialize_enum_str, Serialize_enum_str};
 use std::borrow::Cow;
 use std::default::Default;
 use std::fmt::{Display, Formatter};
@@ -4490,38 +4489,6 @@ struct SpaceHeatingCalculation {
     space_cool_provided_system: IndexMap<ArcStr, f64>,
     internal_gains_ductwork: f64,
     heat_balance_map: IndexMap<ArcStr, Option<HeatBalance>>,
-}
-
-#[derive(Clone, Copy, Deserialize_enum_str, Debug, Eq, Hash, PartialEq, Serialize_enum_str)]
-pub(crate) enum HeatingCoolingSystemResultKey {
-    #[serde(rename = "Heating system")]
-    HeatingSystem,
-    #[serde(rename = "Heating system output")]
-    HeatingSystemOutput,
-    #[serde(rename = "Cooling system")]
-    CoolingSystem,
-    #[serde(rename = "Cooling system output")]
-    CoolingSystemOutput,
-}
-
-#[derive(Clone, Copy, Deserialize_enum_str, Debug, Eq, Hash, PartialEq, Serialize_enum_str)]
-pub(crate) enum HotWaterResultKey {
-    #[serde(rename = "Hot water demand")]
-    HotWaterDemand,
-    #[serde(rename = "Hot water energy demand incl pipework_loss")]
-    HotWaterEnergyDemandIncludingPipeworkLoss,
-    #[serde(rename = "Hot water energy demand")]
-    HotWaterEnergyDemand,
-    #[serde(rename = "Hot water duration")]
-    HotWaterDuration,
-    #[serde(rename = "Hot Water Events")]
-    HotWaterEvents,
-    #[serde(rename = "Pipework losses")]
-    PipeworkLosses,
-    #[serde(rename = "Primary pipework losses")]
-    PrimaryPipeworkLosses,
-    #[serde(rename = "Storage losses")]
-    StorageLosses,
 }
 
 fn get_cold_water_source_ref_for_type(
