@@ -4493,37 +4493,6 @@ struct SpaceHeatingCalculation {
 }
 
 #[derive(Clone, Copy, Deserialize_enum_str, Debug, Eq, Hash, PartialEq, Serialize_enum_str)]
-pub(crate) enum ZoneResultKey {
-    #[serde(rename = "internal gains")]
-    InternalGains,
-    #[serde(rename = "solar gains")]
-    SolarGains,
-    #[serde(rename = "operative temp")]
-    OperativeTemp,
-    #[serde(rename = "internal air temp")]
-    InternalAirTemp,
-    #[serde(rename = "space heat demand")]
-    SpaceHeatDemand,
-    #[serde(rename = "space cool demand")]
-    SpaceCoolDemand,
-}
-
-impl ZoneResultKey {
-    pub(crate) fn as_str(&self) -> &'static str {
-        // if there's a clean way of reusing the serde deserialization map above, this would be preferable
-        // but for now, this minor duplication will do
-        match self {
-            ZoneResultKey::InternalGains => "internal gains",
-            ZoneResultKey::SolarGains => "solar gains",
-            ZoneResultKey::OperativeTemp => "operative temp",
-            ZoneResultKey::InternalAirTemp => "internal air temp",
-            ZoneResultKey::SpaceHeatDemand => "space heat demand",
-            ZoneResultKey::SpaceCoolDemand => "space cool demand",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Deserialize_enum_str, Debug, Eq, Hash, PartialEq, Serialize_enum_str)]
 pub(crate) enum HeatingCoolingSystemResultKey {
     #[serde(rename = "Heating system")]
     HeatingSystem,
