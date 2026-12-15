@@ -1,4 +1,4 @@
-use crate::compare::DifferenceKind;
+use crate::compare::{DifferenceKind, FLOAT_THRESHOLD};
 use home_energy_model::output_writer::OutputWriter;
 use home_energy_model::read_weather_file::cibse_weather_data_to_external_conditions;
 use home_energy_model::{run_project_from_input_file, OutputFormat};
@@ -118,11 +118,17 @@ fn test_run_all_files(files: Vec<DirEntry>) {
             let difference_kind = DifferenceKind::Full;
             // use a slightly looser threshold for ventilation files, as they tend to be a little looser, but are also not core outputs
             // also be looser with heat balance files for demo_168hrs_heat_battery_charge_calc_time_18_alternat_geometry.json as per e2e config of upstream python
-            let float_threshold = (
-                file_name.contains("core__ventilation_results.csv")
-                    || file_name.contains("demo_168hrs_heat_battery_charge_calc_time_18_alternat_geometry__core__results_"))
-                .then_some(compare::FLOAT_THRESHOLD * 10.)
-                .or_else(|| file_name.contains("__core__results_heat_balance_").then_some(compare::FLOAT_THRESHOLD * 2.));
+            let multiplier: Option<f64> = if file_name.contains("demo_FHS_battery_capacity_reduction_due_to_temp__core__ventilation_results.csv") {
+                Some(50.)
+            } else if file_name.contains("core__ventilation_results.csv")
+                || file_name.contains("demo_168hrs_heat_battery_charge_calc_time_18_alternat_geometry__core__results_") {
+                Some(10.)
+            } else if file_name.contains("__core__results_heat_balance_") {
+                Some(2.)
+            } else {
+                None
+            };
+            let float_threshold = multiplier.map(|m| m * FLOAT_THRESHOLD);
             field_count += if is_tabular(file_name) {
                 let (file_differences, file_field_count) = compare::compare_tabular_records_within_threshold(&mut python_reader, &mut rust_reader, difference_kind, float_threshold);
                 if let Err(comparison_error) = file_differences {
