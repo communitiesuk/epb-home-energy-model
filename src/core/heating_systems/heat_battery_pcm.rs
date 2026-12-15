@@ -31,6 +31,7 @@ use crate::input::{
     HeatBattery as HeatBatteryInput, HeatSourceWetDetails, PcmBatteryChargingConfiguration,
     ScheduleUnit,
 };
+use crate::warnings::{maybe_warning, ResultWithWarning, Warning};
 use accurate::{sum::Sum2, traits::*};
 use anyhow::{anyhow, bail, Ok};
 use approx::relative_eq;
@@ -708,7 +709,7 @@ impl HeatBatteryPcm {
         estimated_outlet_temp: Option<f64>,
         output_detailed_results: Option<bool>,
         primary_pipework: Option<Vec<Pipework>>,
-    ) -> anyhow::Result<Self> {
+    ) -> ResultWithWarning<Self, anyhow::Error, String> {
         // 20secs is the current preferred timestep to run the heat battery iterative calculations
         let hb_time_step = hb_time_step.unwrap_or(DEFAULT_TIME_STEP_SECONDS);
         let n_layers = n_layers.unwrap_or(DEFAULT_N_LAYERS);
@@ -743,6 +744,31 @@ impl HeatBatteryPcm {
         // Warn when temperature-based schedules exceed the heat source's flow
         // temperature limit — the battery cannot reach those targets, so
         // charging will cycle inefficiently and may degrade performance.
+
+        // inline this function within constructor so it is not callable outside of it and check not needed
+        fn warn_if_schedule_exceeds_flow_temp(
+            source_name: &str,
+            source: &HeatBatteryChargingSource,
+            temp_flow_max: f64,
+            simtime_iterator: &SimulationTimeIterator,
+        ) -> Option<impl Warning> {
+            let mut temp_observed_max = temp_flow_max;
+            for _ in simtime_iterator.clone() {
+                let (lower, upper) = source.control.setpnt(simtime_iterator.current_iteration());
+                if let Some(lower) = lower {
+                    temp_observed_max = lower.max(temp_observed_max);
+                }
+                if let Some(upper) = upper {
+                    temp_observed_max = upper.max(temp_observed_max);
+                }
+            }
+
+            (temp_observed_max > temp_flow_max)
+                .then(|| format!("Heat battery charging source '{source_name}': schedule contains temperature setpoints up to {temp_observed_max}°C, which exceeds temp_flow_limit_upper ({temp_flow_max}°C). The heat source cannot deliver heat at temperatures above its flow limit, which may severely degrade charging performance."))
+        }
+
+        let mut warnings: Vec<String> = vec![];
+
         for (source_name, src) in &heat_source_data.clone().unwrap_or_default() {
             if let HeatBatteryChargingSource {
                 type_data: ChargingSourceTypeSpecificData::HeatSourceWet { temp_flow_max, .. },
@@ -750,12 +776,14 @@ impl HeatBatteryPcm {
                 ..
             } = &**src
             {
-                HeatBatteryPcm::warn_if_schedule_exceeds_flow_temp(
+                if let Some(warning) = warn_if_schedule_exceeds_flow_temp(
                     &source_name.to_string(),
                     src.as_ref(),
                     *temp_flow_max,
                     simulation_time,
-                )?;
+                ) {
+                    warnings.push(warning.to_string());
+                }
             }
             if src.schedule_unit == ScheduleUnit::Temperature {}
         }
@@ -841,9 +869,9 @@ impl HeatBatteryPcm {
 
         let temp_diff_rated_losses = max_temp_of_charge - TEMP_AMBIENT_RATED_LOSSES_C;
         if temp_diff_rated_losses <= 0.0 {
-            bail!(
+            return ResultWithWarning::Err(anyhow!(
                 "Heat battery max_temperature must exceed the rated-loss reference ambient temperature ({TEMP_AMBIENT_RATED_LOSSES_C} °C)."
-            );
+            ));
         }
         // Cumulative energy delivered to each service over the whole calculation, in kWh
         // (across all units). Unlike __service_results this is never reset at timestep end; it
@@ -859,11 +887,11 @@ impl HeatBatteryPcm {
         if max_temp_of_charge < temp_ref
             || relative_eq!(max_temp_of_charge, temp_ref, epsilon = 1e-10)
         {
-            bail!(
+            return ResultWithWarning::Err(anyhow!(
                 "HeatBatteryPCM: max_temperature ({max_temp_of_charge} °C) must be 
                 greater than the SOC reference temperature ({temp_ref} °C). 
                 A battery with zero storable energy cannot function."
-            );
+            ));
         }
         let energy_stored_max = HeatBatteryPcm::calculate_layer_energy_stored(
             max_temp_of_charge,
@@ -874,7 +902,8 @@ impl HeatBatteryPcm {
             heat_storage_kj_per_k_during / n_layers as f64,
             heat_storage_kj_per_k_above / n_layers as f64,
         ) * n_layers as f64;
-        Ok(Self {
+
+        let battery = Self {
             hb_time_step,
             n_layers,
             initial_inlet_temp,
@@ -924,36 +953,13 @@ impl HeatBatteryPcm {
             flag_1_warning: [true; 2],
             temp_ref: temp_min_useful.unwrap_or(0.),
             pipework,
-        })
+        };
+
+        let warning = (!warnings.is_empty()).then(|| warnings.iter().join("; "));
+
+        maybe_warning(battery, warning)
     }
 
-    fn warn_if_schedule_exceeds_flow_temp(
-        _source_name: &str,
-        source: &HeatBatteryChargingSource,
-        temp_flow_max: f64,
-        simtime_iterator: &SimulationTimeIterator,
-    ) -> anyhow::Result<()> {
-        if simtime_iterator.current_index() != 0 {
-            bail!(
-                "warn_if_schedule_exceeds_flow_temp must not be called after the simulation has started, as it resets simulation_time."
-            )
-        }
-        let mut temp_observed_max = temp_flow_max;
-        for _ in simtime_iterator.clone() {
-            let (lower, upper) = source.control.setpnt(simtime_iterator.current_iteration());
-            if let Some(lower) = lower {
-                temp_observed_max = lower.max(temp_observed_max);
-            }
-            if let Some(upper) = upper {
-                temp_observed_max = upper.max(temp_observed_max);
-            }
-        }
-        if temp_observed_max > temp_flow_max {
-            // TODO: pass out warning to explicit calculation result
-        }
-
-        Ok(())
-    }
     /// Calculate energy stored in a single layer above a reference temperature.
     ///
     /// Accounts for the three thermal regimes of PCM:
@@ -7683,8 +7689,10 @@ mod tests {
             fn try_make_battery(
                 simulation_time: SimulationTime,
                 sources: IndexMap<ArcStr, Arc<HeatBatteryChargingSource>>,
-                temp_init: f64,
-            ) -> anyhow::Result<HeatBatteryPcm> {
+                temp_init: Option<f64>,
+            ) -> ResultWithWarning<HeatBatteryPcm, anyhow::Error, String> {
+                let temp_init = temp_init.unwrap_or(10.0);
+
                 // Create a battery in new-format mode with given sources and initial temp.
                 let energy_supply = Arc::new(RwLock::new(
                     EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps())
@@ -7719,7 +7727,7 @@ mod tests {
             fn make_battery(
                 simulation_time: SimulationTime,
                 sources: IndexMap<ArcStr, Arc<HeatBatteryChargingSource>>,
-                temp_init: f64,
+                temp_init: Option<f64>,
             ) -> Arc<RwLock<HeatBatteryPcm>> {
                 Arc::new(RwLock::new(
                     try_make_battery(simulation_time, sources, temp_init).unwrap(),
@@ -7732,7 +7740,7 @@ mod tests {
                 let source = make_direct_electric_source(simulation_time, None, None, 5.0, None);
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.into());
-                let battery = make_battery(simulation_time, sources, 10.0);
+                let battery = make_battery(simulation_time, sources, None);
 
                 assert_relative_eq!(
                     battery.read().temp_to_soc(10.0).unwrap(),
@@ -7752,7 +7760,7 @@ mod tests {
                 let source = make_direct_electric_source(simulation_time, None, None, 5.0, None);
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.into());
-                let battery = make_battery(simulation_time, sources, 10.0);
+                let battery = make_battery(simulation_time, sources, None);
 
                 assert_relative_eq!(
                     battery.read().temp_to_soc(50.0).unwrap(),
@@ -7772,7 +7780,7 @@ mod tests {
                 let source = make_direct_electric_source(simulation_time, None, None, 5.0, None);
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.into());
-                let battery = make_battery(simulation_time, sources, 10.0);
+                let battery = make_battery(simulation_time, sources, None);
                 let battery = battery.read();
 
                 assert_relative_eq!(battery.soc_to_temp(0.0), 10.0, epsilon = 1e-7);
@@ -7791,7 +7799,7 @@ mod tests {
                 let source = make_direct_electric_source(simulation_time, None, None, 5.0, None);
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.into());
-                let battery = make_battery(simulation_time, sources, 10.0);
+                let battery = make_battery(simulation_time, sources, None);
                 let battery = battery.read();
                 // Temperatures spanning: below transition (10–57), during (57–59), above (59–80)
                 for temp in [
@@ -7808,7 +7816,7 @@ mod tests {
                 let source = make_direct_electric_source(simulation_time, None, None, 5.0, None);
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.into());
-                let battery = make_battery(simulation_time, sources, 10.0);
+                let battery = make_battery(simulation_time, sources, None);
                 let battery = battery.read();
 
                 for soc in [0.0, 0.1, 0.3, 0.5, 0.7, 0.9, 1.0] {
@@ -7832,7 +7840,7 @@ mod tests {
                 ));
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.clone());
-                let battery = make_battery(simulation_time, sources, 10.0);
+                let battery = make_battery(simulation_time, sources, None);
                 let (lower, upper) = battery.read().resolve_setpoints(&source, timestep).unwrap();
                 // Both should be SOC values between 0 and 1
                 assert!(lower.unwrap() >= 0.0 && lower.unwrap() <= 1.0);
@@ -7857,7 +7865,7 @@ mod tests {
                 ));
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.clone());
-                let battery = make_battery(simulation_time, sources, 10.0);
+                let battery = make_battery(simulation_time, sources, None);
                 let (lower, upper) = battery.read().resolve_setpoints(&source, timestep).unwrap();
 
                 assert_relative_eq!(lower.unwrap(), 0.3, epsilon = 1e-10);
@@ -7882,7 +7890,7 @@ mod tests {
                 ));
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.clone());
-                let battery = make_battery(simulation_time, sources, 10.0);
+                let battery = make_battery(simulation_time, sources, Some(10.0));
                 battery
                     .read()
                     .determine_heat_source_switch_on("el", &source, timestep)
@@ -7906,7 +7914,7 @@ mod tests {
                 ));
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.clone());
-                let battery = make_battery(simulation_time, sources, 80.0);
+                let battery = make_battery(simulation_time, sources, Some(80.0));
                 battery
                     .read()
                     .charging_active
@@ -7924,21 +7932,26 @@ mod tests {
             }
 
             #[rstest]
-            #[ignore = "todo when warning is implemented"]
             fn test_warning_when_schedule_exceeds_flow_temp(simulation_time: SimulationTime) {
                 // Schedule with upper setpoint (70°C) above temp_flow_max (65°C)
-                let source = make_heat_source_wet_source(
+                let source = Arc::new(make_heat_source_wet_source(
                     simulation_time,
                     Some(50.0),
                     Some(70.0),
                     ScheduleUnit::Temperature,
-                );
-                let mut sources: IndexMap<ArcStr, HeatBatteryChargingSource> = IndexMap::new();
+                ));
+                let mut sources = IndexMap::new();
                 sources.insert("hp".into(), source);
+                let battery_result = try_make_battery(simulation_time, sources, None);
+                if let Some(warning) = battery_result.warning() {
+                    assert!(warning.contains("70"));
+                    assert!(warning.contains("65"));
+                } else {
+                    panic!("Expected warning");
+                }
             }
 
             #[rstest]
-            #[ignore = "todo when warning is implemented"]
             fn test_warning_when_lower_schedule_exceeds_flow_temp(simulation_time: SimulationTime) {
                 // Both setpoints exceed the limit; the maximum offending value is 75°C.
                 let source = make_heat_source_wet_source(
@@ -7947,8 +7960,14 @@ mod tests {
                     Some(75.0),
                     ScheduleUnit::Temperature,
                 );
-                let mut sources: IndexMap<ArcStr, HeatBatteryChargingSource> = IndexMap::new();
-                sources.insert("hp".into(), source);
+                let mut sources = IndexMap::new();
+                sources.insert("hp".into(), source.into());
+                let battery_result = try_make_battery(simulation_time, sources, None);
+                if let Some(warning) = battery_result.warning() {
+                    assert!(warning.contains("75"));
+                } else {
+                    panic!("Expected warning");
+                }
             }
 
             #[rstest]
@@ -7978,35 +7997,11 @@ mod tests {
                 let mut sources = IndexMap::new();
                 sources.insert("hp".into(), source.into());
 
-                assert!(try_make_battery(simulation_time, sources, 10.0).is_ok());
+                assert!(try_make_battery(simulation_time, sources, None).is_ok_with_no_warning());
             }
 
-            #[rstest]
-            fn test_schedule_validation_rejects_iterator_after_start(
-                simulation_time: SimulationTime,
-            ) {
-                let source = make_heat_source_wet_source(
-                    simulation_time,
-                    Some(50.0),
-                    Some(60.0),
-                    ScheduleUnit::Temperature,
-                );
-                let mut simulation_time_iterator = simulation_time.iter();
-                simulation_time_iterator.next();
-                simulation_time_iterator.next();
-
-                let error = HeatBatteryPcm::warn_if_schedule_exceeds_flow_temp(
-                    "hp",
-                    &source,
-                    50., // just send any temp flow max
-                    &simulation_time_iterator,
-                )
-                .unwrap_err();
-                assert_eq!(
-                    error.to_string(),
-                    "warn_if_schedule_exceeds_flow_temp must not be called after the simulation has started, as it resets simulation_time."
-                );
-            }
+            // test_schedule_validation_rejects_iterator_after_start is not necessary here as we
+            // are embedding the function to create warnings inside the constructor
         }
     }
 
@@ -8308,7 +8303,7 @@ mod tests {
             simulation_time_iterator: SimulationTimeIterator,
             external_conditions: ExternalConditions,
             battery_control: Arc<ChargeControl>,
-        ) -> anyhow::Result<HeatBatteryPcm> {
+        ) -> ResultWithWarning<HeatBatteryPcm, anyhow::Error, String> {
             let energy_supply = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(
                     FuelType::MainsGas,

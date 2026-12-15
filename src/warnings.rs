@@ -31,6 +31,13 @@ impl<T, E: Debug + Display, W: Warning> ResultWithWarning<T, E, W> {
         }
     }
 
+    pub fn is_ok(&self) -> bool {
+        matches!(
+            self,
+            ResultWithWarning::Ok(_) | ResultWithWarning::OkWithWarning(_)
+        )
+    }
+
     pub fn is_ok_with_no_warning(&self) -> bool {
         matches!(self, ResultWithWarning::Ok(_))
     }
@@ -41,6 +48,22 @@ impl<T, E: Debug + Display, W: Warning> ResultWithWarning<T, E, W> {
 
     pub fn is_err(&self) -> bool {
         matches!(self, ResultWithWarning::Err(_))
+    }
+
+    pub fn unwrap_err(&self) -> &E {
+        match self {
+            ResultWithWarning::Err(error) => error,
+            _ => panic!(
+                "unwrap_err called on ResultWithWarning::Ok or ResultWithWarning::OkWithWarning"
+            ),
+        }
+    }
+
+    pub fn warning(&self) -> Option<&W> {
+        match self {
+            ResultWithWarning::OkWithWarning((_, warning)) => Some(warning),
+            _ => None,
+        }
     }
 }
 

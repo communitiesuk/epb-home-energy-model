@@ -120,6 +120,7 @@ use crate::output::{
 use crate::output::{OutputEmitters, OutputMetadata};
 use crate::statistics::percentile;
 use crate::summing::precise_sum;
+use crate::warnings::ResultWithWarning;
 use crate::StringOrNumber;
 use crate::{convert_profile_to_daily, HEM_VERSION};
 use accurate::{sum::Sum2, traits::*};
@@ -5955,7 +5956,7 @@ fn heat_source_wet_from_input(
                             Default::default()
                         };
 
-                    let heat_source = HeatBatteryPcm::new(
+                    let heat_source = match HeatBatteryPcm::new(
                         &input,
                         energy_supply,
                         energy_supply_conn,
@@ -5971,7 +5972,14 @@ fn heat_source_wet_from_input(
                         None,
                         detailed_output_heating_cooling.into(),
                         primary_pipework.into(),
-                    )?;
+                    ) {
+                        ResultWithWarning::Ok(battery) => Ok(battery),
+                        ResultWithWarning::OkWithWarning((battery, _warning)) => {
+                            // TODO do something with the warning!
+                            Ok(battery)
+                        }
+                        ResultWithWarning::Err(e) => Err(e),
+                    }?;
 
                     // Queue hydronic sources for post-processing connection.
                     // HeatBatteryChargingSource values are wrapped in `Arc`s, so
