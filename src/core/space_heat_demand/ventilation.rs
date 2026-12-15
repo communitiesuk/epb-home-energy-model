@@ -7101,12 +7101,11 @@ mod tests {
 
             // At t=0 (fully open): adjustment = 1.0 + (0.139 / 0.861) / 0.0625
             let adjustment = infiltration_ventilation
-                    .calculate_lower_facade_infiltration_adjustment(
-                        simulation_time_iterator.current_iteration(),
-                    );
+                .calculate_lower_facade_infiltration_adjustment(
+                    simulation_time_iterator.current_iteration(),
+                );
 
             assert_relative_eq!(adjustment, 3.5830429732868646, epsilon = 1e-6);
-            
         }
 
         #[rstest]
@@ -7146,7 +7145,8 @@ mod tests {
 
             for flow in expected_flows {
                 let (back_draught_protection, diameter, (expected_outward, expected_inward)) = flow;
-                let leakage = StoppedFanLeakage::new(back_draught_protection, diameter, 0.0).unwrap();
+                let leakage =
+                    StoppedFanLeakage::new(back_draught_protection, diameter, 0.0).unwrap();
 
                 assert_relative_eq!(
                     leakage.calculate_volume_flow_rate(-20.0, 1.0),
@@ -7164,17 +7164,26 @@ mod tests {
         #[rstest]
         fn test_calculate_volume_flow_rate_check_valve_asymmetry() {
             // Test that a back-draught damper passes far less air inward than outward
-            let leakage = StoppedFanLeakage::new(BackDraughtProtection::ExternalTerminal, ExtractFanDiameter::Diameter100mm, 0.0).unwrap();
+            let leakage = StoppedFanLeakage::new(
+                BackDraughtProtection::ExternalTerminal,
+                ExtractFanDiameter::Diameter100mm,
+                0.0,
+            )
+            .unwrap();
 
             let flow_outward = leakage.calculate_volume_flow_rate(-20.0, 1.0);
             let flow_inward = leakage.calculate_volume_flow_rate(20.0, 1.0);
 
             // 39.09 m3/h out against 5.60 m3/h in at the same 20 Pa
-            assert_relative_eq!(flow_outward.abs() / flow_inward, 6.985996773489788, epsilon = 1e-8);
+            assert_relative_eq!(
+                flow_outward.abs() / flow_inward,
+                6.985996773489788,
+                epsilon = 1e-8
+            );
         }
 
-       #[rstest]
-       fn test_calculate_volume_flow_rate_scaled_by_fraction_stopped() {
+        #[rstest]
+        fn test_calculate_volume_flow_rate_scaled_by_fraction_stopped() {
             // Test that the flow is averaged over the whole time step
             let leakage = StoppedFanLeakage::new(
                 BackDraughtProtection::ExternalTerminal,
@@ -7201,10 +7210,7 @@ mod tests {
             )
             .unwrap();
 
-            assert_eq!(
-                leakage.calculate_volume_flow_rate(0.0, 1.0),
-                0.0
-            );
+            assert_eq!(leakage.calculate_volume_flow_rate(0.0, 1.0), 0.0);
         }
 
         #[rstest]
@@ -7225,7 +7231,7 @@ mod tests {
             let just_above = leakage.calculate_volume_flow_rate(-30.000001, 1.0);
 
             // 1.69 * 30**1.04 = 58.0889 l/s outward, so -209.1199 m3/h.
-            
+
             let expected = -209.1199;
             assert!((at_limit - expected).abs() < 1e-4);
             assert!((just_above - at_limit).abs() < 1e-4);
@@ -7239,7 +7245,8 @@ mod tests {
                 BackDraughtProtection::ExternalTerminal,
                 ExtractFanDiameter::Diameter150mm,
                 0.0,
-            ).unwrap();
+            )
+            .unwrap();
 
             let at_limit = leakage.calculate_volume_flow_rate(-30.0, 1.0);
             let quadrupled = leakage.calculate_volume_flow_rate(-120.0, 1.0);
@@ -7257,7 +7264,8 @@ mod tests {
                 BackDraughtProtection::ExternalTerminal,
                 ExtractFanDiameter::Diameter150mm,
                 0.0,
-            ).unwrap();
+            )
+            .unwrap();
 
             let inward = leakage.calculate_volume_flow_rate(120.0, 1.0);
             let expected = 55.6874;
@@ -7271,17 +7279,24 @@ mod tests {
                 BackDraughtProtection::ExternalTerminal,
                 ExtractFanDiameter::Diameter150mm,
                 0.0,
-            ).unwrap();
+            )
+            .unwrap();
 
             let area = std::f64::consts::PI * (0.150 / 2.0f64).powf(2.0);
 
             for delta_p in [30.0, 50.0, 100.0, 200.0] {
-                let open_aperture_m3_per_h = 0.67 * area * (2.0 * delta_p / p_a_ref()).sqrt() * 3600.0;
+                let open_aperture_m3_per_h =
+                    0.67 * area * (2.0 * delta_p / p_a_ref()).sqrt() * 3600.0;
                 let flow = leakage.calculate_volume_flow_rate(-delta_p, 1.0).abs();
-                assert!(flow < open_aperture_m3_per_h, "Flow {} should be less than open aperture {}", flow, open_aperture_m3_per_h);
+                assert!(
+                    flow < open_aperture_m3_per_h,
+                    "Flow {} should be less than open aperture {}",
+                    flow,
+                    open_aperture_m3_per_h
+                );
             }
         }
-        
+
         #[rstest]
         fn test_calculate_flow_from_internal_p_outward() {
             let delta_p = -20.0;
