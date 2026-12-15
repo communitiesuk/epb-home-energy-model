@@ -5998,8 +5998,6 @@ mod tests {
     }
 
     mod infiltration_ventilation {
-        use approx::{assert_relative_ne, debug_assert_relative_eq};
-
         use super::*;
 
         #[fixture]
