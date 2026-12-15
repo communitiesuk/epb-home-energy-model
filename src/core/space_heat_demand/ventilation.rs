@@ -2404,7 +2404,7 @@ impl InfiltrationVentilation {
 
                 let (infiltration_reduction_lower, infiltration_increase_lower) = (
                     infiltration_reduction_overall / fraction_lower_facade,
-                    infiltration_increase_overall * fraction_lower_facade,
+                    infiltration_increase_overall / fraction_lower_facade,
                 );
 
                 if vents_open_during_airtightness_test == Some(true)
@@ -6886,7 +6886,6 @@ mod tests {
         }
 
         #[rstest]
-        #[ignore = "correct during migration to 1.0.0a10"]
         fn test_lower_facade_infiltration_adjustment_vents_closed_during_test(
             simulation_time_iterator: SimulationTimeIterator,
             combustion_appliances: CombustionAppliances,
@@ -6932,7 +6931,6 @@ mod tests {
         }
 
         #[rstest]
-        #[ignore = "work in progress 1.0.0a10"]
         fn test_lower_facade_infiltration_adjustment_vents_closed_during_test_whole_dwelling(
             simulation_time_iterator: SimulationTimeIterator,
             combustion_appliances: CombustionAppliances,
@@ -7043,7 +7041,6 @@ mod tests {
         }
 
         #[rstest]
-        #[ignore = "work in progress 1.0.0a10"]
         fn test_smart_air_brick_reduction_exceeding_lower_facade_share_allowed_when_tested_closed(
             simulation_time_iterator: SimulationTimeIterator,
             combustion_appliances: CombustionAppliances,
