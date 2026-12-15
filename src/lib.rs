@@ -54,6 +54,8 @@ use std::io::{Read, Write};
 use std::ops::AddAssign;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, LazyLock};
+#[cfg(test)]
+use strum_macros::{EnumCount as EnumCountMacro, EnumIter};
 use thiserror::Error;
 use tracing::{debug, instrument};
 
@@ -1201,6 +1203,7 @@ impl EnergySupplyStat {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(test, derive(EnumCountMacro, EnumIter))]
 enum EnergySupplyStatKey {
     Generation,
     Consumption,

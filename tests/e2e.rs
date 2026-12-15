@@ -112,6 +112,7 @@ fn test_run_all_files(files: Vec<DirEntry>) {
             let header_differences = compare::compare_headers(&mut python_reader, &mut rust_reader);
             if let Err(differences) = header_differences {
                 println!("❌ Headers differ for file: {}", file_name);
+                println!("Differences: {:?}", differences);
                 difference_count += differences.len();
             }
             let difference_kind = DifferenceKind::Full;
@@ -412,6 +413,7 @@ mod compare {
         }
     }
 
+    #[derive(Debug)]
     pub struct OutputRecord {
         record: StringRecord,
         float_threshold: f64,
@@ -458,7 +460,7 @@ mod compare {
         pub fn equiv(&self, other: &OutputRecord) -> ComparisonResult {
             if self.len() != other.len() {
                 let message = format!(
-                    "Record has unequal number of fields, {} to {}.",
+                    "Record has unequal number of fields, {} to {}. Record is {self:#?}, other is {other:#?}.",
                     self.len(),
                     other.len()
                 );

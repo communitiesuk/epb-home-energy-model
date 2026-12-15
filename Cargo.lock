@@ -1168,6 +1168,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "field_count"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "284d5f85dd574cf01094bca24aefa69a43539dbfc72b1326f038d540b2daadc7"
+dependencies = [
+ "field_count_derive",
+]
+
+[[package]]
+name = "field_count_derive"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1320970ff3b1c1cacc6a38e8cdb1aced955f29627697cd992c5ded82eb646a8"
+dependencies = [
+ "quote",
+ "syn 1.0.109",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1517,6 +1536,7 @@ dependencies = [
  "either",
  "eqsolver",
  "erased-serde",
+ "field_count",
  "formatx",
  "indexmap 2.15.0",
  "indicatif",
@@ -1541,6 +1561,8 @@ dependencies = [
  "serde_valid",
  "serde_with",
  "smallvec",
+ "strum",
+ "strum_macros",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

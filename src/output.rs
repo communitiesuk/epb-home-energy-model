@@ -1,11 +1,15 @@
 use crate::corpus::{NumberOrDivisionByZero, ResultsAnnual, ResultsPerTimestep};
 use crate::{EnergySupplyStatKey, StringOrNumber};
 use arcstr::ArcStr;
+#[cfg(test)]
+use field_count::FieldCount;
 use indexmap::IndexMap;
 use itertools::Itertools;
 use serde::{Deserialize, Serialize};
 use serde_enum_str::{Deserialize_enum_str, Serialize_enum_str};
 use std::borrow::Cow;
+#[cfg(test)]
+use strum_macros::{EnumCount as EnumCountMacro, EnumIter};
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct OutputStatic {
@@ -26,6 +30,7 @@ pub struct OutputStatic {
 /// Zone output data. Each field is keyed by zone name.
 /// These fields names are used in the core output file (substituting " " for "_")
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(FieldCount))]
 pub struct OutputZoneData {
     // NB: Field order is important as it affects the output files.
     /// Internal gains (unit: W)
@@ -68,7 +73,7 @@ pub struct OutputZoneData {
 }
 
 impl OutputZoneData {
-    pub(crate) fn ordered_values_for_zone(&self, zone: &str) -> [&[f64]; 6] {
+    pub(crate) fn ordered_values_for_zone(&self, zone: &str) -> [&[f64]; 10] {
         [
             &self.internal_gains[zone],
             &self.solar_gains[zone],
@@ -76,6 +81,10 @@ impl OutputZoneData {
             &self.internal_air_temp[zone],
             &self.space_heat_demand[zone],
             &self.space_cool_demand[zone],
+            &self.space_heat_demand_unmet[zone],
+            &self.space_cool_demand_unmet[zone],
+            &self.space_heat_demand_unmet_incremental[zone],
+            &self.space_cool_demand_unmet_incremental[zone],
         ]
     }
 }
@@ -87,6 +96,10 @@ pub(crate) const OUTPUT_ZONE_DATA_FIELD_HEADINGS: &[&str] = &[
     "internal air temp",
     "space heat demand",
     "space cool demand",
+    "space heat demand unmet",
+    "space cool demand unmet",
+    "space heat demand unmet incremental",
+    "space cool demand unmet incremental",
 ];
 
 /// Contains the output timeseries for the heating and cooling systems, respectively.
@@ -100,6 +113,7 @@ pub struct OutputHeatingCoolingSystem {
 
 /// Hot water systems data for every time step.
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(FieldCount))]
 pub struct OutputHotWaterSystems {
     // NB: Field order is important as it affects the output files.
     // Each field's alias is the heading to use in the core output CSV.
@@ -122,6 +136,7 @@ pub struct OutputHotWaterSystems {
 }
 
 #[derive(Clone, Copy, Deserialize_enum_str, Debug, Eq, Hash, PartialEq, Serialize_enum_str)]
+#[cfg_attr(test, derive(EnumCountMacro, EnumIter))]
 pub(crate) enum OutputHotWaterSystemsAlias {
     #[serde(rename = "hot water volume required from hot water source")]
     VolumeRequired,
@@ -345,6 +360,7 @@ pub struct OutputSummaryPeakElectricityConsumption {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(FieldCount))]
 pub struct OutputSummaryEnergySupply {
     /// All energy generated on site (unit: kWh)
     pub generation: f64,
@@ -623,6 +639,53 @@ mod tests {
             base_summary.total_floor_area = total_floor_area;
             base_summary.delivered_energy = delivered_energy;
             assert_eq!(base_summary.delivered_energy_by_floor_area(), expected);
+        }
+    }
+
+    mod check_collection_methods_reflect_all_fields {
+        use super::*;
+        use field_count::FieldCount;
+        use strum::IntoEnumIterator;
+
+        /// a set of checks that methods on structs that return e.g. all the fields of a struct
+        /// actually always return the all the fields (by count)
+
+        #[test]
+        fn test_output_zone_data_all_fields_have_correct_count() {
+            let fields = OutputZoneData::field_count();
+
+            let zone = arcstr::literal!("zone");
+
+            let data = OutputZoneData {
+                internal_gains: [(zone.clone(), Default::default())].into(),
+                solar_gains: [(zone.clone(), Default::default())].into(),
+                operative_temp: [(zone.clone(), Default::default())].into(),
+                internal_air_temp: [(zone.clone(), Default::default())].into(),
+                space_heat_demand: [(zone.clone(), Default::default())].into(),
+                space_cool_demand: [(zone.clone(), Default::default())].into(),
+                space_heat_demand_unmet: [(zone.clone(), Default::default())].into(),
+                space_cool_demand_unmet: [(zone.clone(), Default::default())].into(),
+                space_heat_demand_unmet_incremental: [(zone.clone(), Default::default())].into(),
+                space_cool_demand_unmet_incremental: [(zone.clone(), Default::default())].into(),
+            };
+            assert_eq!(fields, data.ordered_values_for_zone(&zone).len());
+            assert_eq!(fields, OUTPUT_ZONE_DATA_FIELD_HEADINGS.len());
+        }
+
+        #[test]
+        fn test_key_for_every_energy_supply_stat() {
+            assert_eq!(
+                EnergySupplyStatKey::iter().count(),
+                OutputSummaryEnergySupply::field_count()
+            );
+        }
+
+        #[test]
+        fn test_hot_water_system_aliases_align_to_field_counts() {
+            assert_eq!(
+                OutputHotWaterSystemsAlias::iter().count(),
+                OutputHotWaterSystems::field_count()
+            );
         }
     }
 }
