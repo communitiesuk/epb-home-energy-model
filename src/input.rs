@@ -4353,7 +4353,7 @@ pub enum BuildingElement {
         pitch: f64,
 
         #[validate]
-        orientation360: Option<Orientation360>,
+        orientation360: Orientation360,
 
         /// The distance between the ground and the lowest edge of the element (unit: m)
         #[validate(minimum = 0.)]
@@ -4749,7 +4749,7 @@ impl BuildingElement {
             BuildingElement::Opaque {
                 orientation360: orientation,
                 ..
-            } => *orientation,
+            } => Some(*orientation),
             BuildingElement::Transparent {
                 orientation360: orientation,
                 ..
@@ -11188,7 +11188,7 @@ mod tests {
                 serde_json::to_value(BuildingElement::Opaque {
                     is_unheated_pitched_roof: None,
                     pitch: 90.,
-                    orientation360: None,
+                    orientation360: Default::default(),
                     base_height: 0.0,
                     u_value_input: UValueInput::UValue { u_value: 0.3 },
                     areal_heat_capacity: 0.0,
@@ -11223,7 +11223,7 @@ mod tests {
                 serde_json::to_value(BuildingElement::Opaque {
                     is_unheated_pitched_roof: None,
                     pitch: 60.,
-                    orientation360: None,
+                    orientation360: Default::default(),
                     base_height: 0.0,
                     u_value_input: UValueInput::ThermalResistanceConstruction {
                         thermal_resistance_construction: 4.0,
@@ -11262,7 +11262,7 @@ mod tests {
                 serde_json::to_value(BuildingElement::Opaque {
                     is_unheated_pitched_roof: None,
                     pitch: 60.,
-                    orientation360: None,
+                    orientation360: Default::default(),
                     base_height: 0.0,
                     u_value_input: UValueInput::ThermalResistanceConstruction {
                         thermal_resistance_construction: 4.0,
@@ -11298,7 +11298,7 @@ mod tests {
                 serde_json::to_value(BuildingElement::Opaque {
                     is_unheated_pitched_roof: None,
                     pitch: 60.,
-                    orientation360: Some(0.0.into()),
+                    orientation360: 0.0.into(),
                     base_height: 0.5,
                     u_value_input: UValueInput::ThermalResistanceConstruction {
                         thermal_resistance_construction: 4.0,
@@ -11566,7 +11566,7 @@ mod tests {
                     solar_absorption_coeff: 0.8,
                     u_value_input: UValueInput::UValue { u_value: 1.2 },
                     pitch: 1.2,
-                    orientation360: Some(180.0.into()),
+                    orientation360: 180.0.into(),
                     base_height: 10.,
                     area: 24.0,
                     height: 3.0,

@@ -323,15 +323,15 @@ impl BuildingElement {
         }
     }
 
-    pub(crate) fn i_sol_dir_dif(&self, simtime: Timestep) -> anyhow::Result<(f64, f64)> {
-        Ok(match self {
-            BuildingElement::Opaque(el) => el.i_sol_dir_dif(simtime)?,
+    pub(crate) fn i_sol_dir_dif(&self, simtime: Timestep) -> (f64, f64) {
+        match self {
+            BuildingElement::Opaque(el) => el.i_sol_dir_dif(simtime),
             BuildingElement::AdjacentConditionedSpace(el) => el.i_sol_dir_dif(simtime),
             BuildingElement::AdjacentUnconditionedSpaceSimple(el) => el.i_sol_dir_dif(simtime),
             BuildingElement::Ground(el) => el.i_sol_dir_dif(simtime),
             BuildingElement::Transparent(el) => el.i_sol_dir_dif(simtime),
             BuildingElement::PartyWall(el) => el.i_sol_dir_dif(simtime),
-        })
+        }
     }
 
     pub(crate) fn shading_factors_direct_diffuse(
@@ -1220,7 +1220,7 @@ pub(crate) trait SolarRadiationInteraction {
     fn init_solar_radiation_interaction(
         &mut self,
         pitch: f64,
-        orientation: Option<Orientation360>,
+        orientation: Orientation360,
         shading: Option<Vec<WindowShadingObject>>,
         base_height: f64,
         projected_height: f64,
@@ -1228,9 +1228,7 @@ pub(crate) trait SolarRadiationInteraction {
         solar_absorption_coeff: f64,
     ) {
         self.set_external_pitch(pitch);
-        if let Some(orientation) = orientation {
-            self.set_orientation(orientation);
-        }
+        self.set_orientation(orientation);
         self.set_shading(shading);
         self.set_base_height(base_height);
         self.set_projected_height(projected_height);
@@ -1241,7 +1239,7 @@ pub(crate) trait SolarRadiationInteraction {
     fn set_external_pitch(&mut self, pitch: f64);
     fn external_pitch(&self) -> f64;
     fn set_orientation(&mut self, orientation: Orientation360);
-    fn orientation(&self) -> Option<Orientation360>;
+    fn orientation(&self) -> Orientation360;
     fn set_shading(&mut self, shading: Option<Vec<WindowShadingObject>>);
     fn shading(&self) -> &[WindowShadingObject];
     fn set_base_height(&mut self, base_height: f64);
@@ -1273,7 +1271,7 @@ pub(crate) trait SolarRadiationInteractionAbsorbed: SolarRadiationInteraction {
     fn init_solar_radiation_interaction_absorbed(
         &mut self,
         pitch: f64,
-        orientation: Option<Orientation360>,
+        orientation: Orientation360,
         shading: Option<Vec<WindowShadingObject>>,
         base_height: f64,
         projected_height: f64,
@@ -1294,20 +1292,16 @@ pub(crate) trait SolarRadiationInteractionAbsorbed: SolarRadiationInteraction {
     fn external_conditions(&self) -> &ExternalConditions;
 
     /// Return calculated i_sol_dir and i_sol_dif using pitch and orientation of element
-    fn i_sol_dir_dif(&self, simtime: Timestep) -> anyhow::Result<(f64, f64)> {
+    fn i_sol_dir_dif(&self, simtime: Timestep) -> (f64, f64) {
         let CalculatedDirectDiffuseTotalIrradiance(i_sol_dir, i_sol_dif, _, _) = self
             .external_conditions()
             .calculated_direct_diffuse_total_irradiance(
                 self.external_pitch(),
-                self.orientation().ok_or_else(|| {
-                    anyhow!(
-                        "Cannot compute direct and diffuse irradiance because orientation is None."
-                    )
-                })?,
+                self.orientation(),
                 false,
                 simtime,
             );
-        Ok((i_sol_dir, i_sol_dif))
+        (i_sol_dir, i_sol_dif)
     }
 
     fn shading_factors_direct_diffuse(&self, simtime: Timestep) -> anyhow::Result<(f64, f64)> {
@@ -1317,11 +1311,7 @@ pub(crate) trait SolarRadiationInteractionAbsorbed: SolarRadiationInteraction {
                 self.projected_height(),
                 self.width(),
                 self.external_pitch(),
-                self.orientation().ok_or_else(|| {
-                    anyhow!(
-                        "Cannot compute direct and diffuse shading factors because orientation is None."
-                    )
-                })?,
+                self.orientation(),
                 &[],
                 simtime,
             )
@@ -1360,9 +1350,7 @@ pub(crate) trait SolarRadiationInteractionTransmitted: SolarRadiationInteraction
             self.projected_height(),
             self.width(),
             self.pitch(),
-            self.orientation().ok_or_else(|| {
-                anyhow!("Cannot compute surface irradiance because orientation is None.")
-            })?,
+            self.orientation(),
             self.shading(),
             simtime,
         )?;
@@ -1382,9 +1370,7 @@ pub(crate) trait SolarRadiationInteractionTransmitted: SolarRadiationInteraction
                 self.projected_height(),
                 self.width(),
                 self.pitch(),
-                self.orientation().ok_or_else(|| {
-                    anyhow!("Cannot compute shading factor because orientation is None.")
-                })?,
+                self.orientation(),
                 self.shading(),
                 simtime,
             )
@@ -1408,7 +1394,7 @@ pub(crate) struct BuildingElementOpaque {
     base_height: f64,
     projected_height: f64,
     width: f64,
-    orientation: Option<Orientation360>,
+    orientation: Orientation360,
     k_m: f64,
     k_pli: [f64; 5],
     h_pli: [f64; 4],
@@ -1448,7 +1434,7 @@ impl BuildingElementOpaque {
         thermal_resistance_construction: f64,
         areal_heat_capacity: f64,
         mass_distribution_class: MassDistributionClass,
-        orientation: Option<Orientation360>,
+        orientation: Orientation360, // upstream Python declares this typed as optional, but this should not be considered so
         base_height: f64,
         height: f64,
         width: f64,
@@ -1497,7 +1483,7 @@ impl BuildingElementOpaque {
         self.solar_absorption_coeff
     }
 
-    pub(crate) fn i_sol_dir_dif(&self, simtime: Timestep) -> anyhow::Result<(f64, f64)> {
+    pub(crate) fn i_sol_dir_dif(&self, simtime: Timestep) -> (f64, f64) {
         SolarRadiationInteractionAbsorbed::i_sol_dir_dif(self, simtime)
     }
 
@@ -1604,10 +1590,10 @@ impl SolarRadiationInteraction for BuildingElementOpaque {
     }
 
     fn set_orientation(&mut self, orientation: Orientation360) {
-        self.orientation = orientation.into();
+        self.orientation = orientation;
     }
 
-    fn orientation(&self) -> Option<Orientation360> {
+    fn orientation(&self) -> Orientation360 {
         self.orientation
     }
 
@@ -1698,7 +1684,7 @@ pub(crate) struct BuildingElementPartyWall {
     therm_rad_to_sky: f64,
     r_u: f64,
     external_pitch: f64,
-    orientation: Option<Orientation360>,
+    orientation: Orientation360,
     shading: Option<Vec<WindowShadingObject>>,
     base_height: f64,
     projected_height: f64,
@@ -1788,7 +1774,15 @@ impl BuildingElementPartyWall {
 
         // Solar absorption coefficient at the external surface is zero
         // (party walls are not exposed to solar radiation)
-        party_wall.init_solar_radiation_interaction(pitch, None, None, 0., 0., 0., 0.);
+        party_wall.init_solar_radiation_interaction(
+            pitch,
+            Default::default(),
+            None,
+            0.,
+            0.,
+            0.,
+            0.,
+        );
 
         Ok(party_wall)
     }
@@ -1943,10 +1937,10 @@ impl SolarRadiationInteraction for BuildingElementPartyWall {
     }
 
     fn set_orientation(&mut self, orientation: Orientation360) {
-        self.orientation = Some(orientation);
+        self.orientation = orientation;
     }
 
-    fn orientation(&self) -> Option<Orientation360> {
+    fn orientation(&self) -> Orientation360 {
         self.orientation
     }
 
@@ -2061,7 +2055,15 @@ impl BuildingElementAdjacentConditionedSpace {
             areal_heat_capacity,
         );
         building_element.init_heat_transfer_other_side(None);
-        building_element.init_solar_radiation_interaction(pitch, None, None, 0.0, 0.0, 0.0, 0.0);
+        building_element.init_solar_radiation_interaction(
+            pitch,
+            Default::default(),
+            None,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        );
 
         building_element
     }
@@ -2178,8 +2180,8 @@ impl SolarRadiationInteraction for BuildingElementAdjacentConditionedSpace {
         self.orientation = orientation;
     }
 
-    fn orientation(&self) -> Option<Orientation360> {
-        self.orientation.into()
+    fn orientation(&self) -> Orientation360 {
+        self.orientation
     }
 
     fn set_shading(&mut self, _shading: Option<Vec<WindowShadingObject>>) {
@@ -2301,7 +2303,15 @@ impl BuildingElementAdjacentUnconditionedSpaceSimple {
             thermal_resistance_unconditioned_space,
         );
         //  Solar absorption coefficient at the external surface is zero
-        building_element.init_solar_radiation_interaction(pitch, None, None, 0.0, 0.0, 0.0, 0.0);
+        building_element.init_solar_radiation_interaction(
+            pitch,
+            Default::default(),
+            None,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        );
 
         building_element
     }
@@ -2417,8 +2427,8 @@ impl SolarRadiationInteraction for BuildingElementAdjacentUnconditionedSpaceSimp
         // do nothing
     }
 
-    fn orientation(&self) -> Option<Orientation360> {
-        Some(0.0.into())
+    fn orientation(&self) -> Orientation360 {
+        0.0.into()
     }
 
     fn set_shading(&mut self, _shading: Option<Vec<WindowShadingObject>>) {
@@ -2668,7 +2678,15 @@ impl BuildingElementGround {
             smart_air_brick_control,
             simtime,
         )?;
-        new_ground.init_solar_radiation_interaction(pitch, None, None, 0.0, 0.0, 0.0, 0.0);
+        new_ground.init_solar_radiation_interaction(
+            pitch,
+            Default::default(),
+            None,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        );
 
         Ok(new_ground)
     }
@@ -2861,7 +2879,7 @@ impl SolarRadiationInteraction for BuildingElementGround {
         // do nothing
     }
 
-    fn orientation(&self) -> Option<Orientation360> {
+    fn orientation(&self) -> Orientation360 {
         Default::default()
     }
 
@@ -3003,7 +3021,7 @@ pub(crate) struct BuildingElementTransparent {
     frame_area_fraction: f64,
     pitch: f64,
     external_pitch: f64,
-    orientation: Option<Orientation360>,
+    orientation: Orientation360,
     base_height: f64,
     projected_height: f64,
     width: f64,
@@ -3038,7 +3056,7 @@ impl BuildingElementTransparent {
     pub(crate) fn new(
         pitch: f64,
         thermal_resistance_construction: f64,
-        orientation: Option<Orientation360>,
+        orientation: Orientation360,
         g_value: f64,
         frame_area_fraction: f64,
         base_height: f64,
@@ -3115,9 +3133,7 @@ impl BuildingElementTransparent {
                 self.projected_height,
                 self.width,
                 self.pitch,
-                self.orientation.ok_or_else(|| {
-                    anyhow!("Cannot compute surface irradiance because orientation is None.")
-                })?,
+                self.orientation,
                 self.shading(),
                 simtime,
             )?;
@@ -3321,10 +3337,10 @@ impl SolarRadiationInteraction for BuildingElementTransparent {
     }
 
     fn set_orientation(&mut self, orientation: Orientation360) {
-        self.orientation.replace(orientation);
+        self.orientation = orientation;
     }
 
-    fn orientation(&self) -> Option<Orientation360> {
+    fn orientation(&self) -> Orientation360 {
         self.orientation
     }
 
@@ -3648,7 +3664,7 @@ mod tests {
             0.25,
             19000.0,
             MassDistributionClass::I,
-            Orientation360::create_from_180(0.).unwrap().into(),
+            Orientation360::create_from_180(0.).unwrap(),
             0.,
             2.,
             10.,
@@ -3666,7 +3682,7 @@ mod tests {
             0.50,
             18000.0,
             MassDistributionClass::E,
-            Orientation360::create_from_180(180.0).unwrap().into(),
+            Orientation360::create_from_180(180.0).unwrap(),
             0.,
             2.25,
             10.,
@@ -3684,7 +3700,7 @@ mod tests {
             0.75,
             17000.0,
             MassDistributionClass::IE,
-            Orientation360::create_from_180(90.).unwrap().into(),
+            Orientation360::create_from_180(90.).unwrap(),
             0.,
             2.5,
             10.,
@@ -3702,7 +3718,7 @@ mod tests {
             0.80,
             16000.0,
             MassDistributionClass::D,
-            Orientation360::create_from_180(-90.0).unwrap().into(),
+            Orientation360::create_from_180(-90.0).unwrap(),
             0.,
             2.75,
             10.,
@@ -3720,7 +3736,7 @@ mod tests {
             0.40,
             15000.0,
             MassDistributionClass::M,
-            Orientation360::create_from_180(0.).unwrap().into(),
+            Orientation360::create_from_180(0.).unwrap(),
             0.,
             3.,
             10.,
@@ -4973,7 +4989,7 @@ mod tests {
         fn external_pitch(&self) -> f64 {
             unreachable!()
         }
-        fn orientation(&self) -> Option<Orientation360> {
+        fn orientation(&self) -> Orientation360 {
             unreachable!()
         }
         fn projected_height(&self) -> f64 {
@@ -5124,7 +5140,7 @@ mod tests {
         BuildingElementTransparent::new(
             90.,
             0.4,
-            Orientation360::create_from_180(180.).unwrap().into(),
+            Orientation360::create_from_180(180.).unwrap(),
             0.75,
             0.25,
             1.,
@@ -5726,7 +5742,6 @@ mod tests {
         assert_eq!(
             transparent_building_element
                 .orientation()
-                .unwrap()
                 .transform_to_180(),
             180.,
             "incorrect orientation returned"

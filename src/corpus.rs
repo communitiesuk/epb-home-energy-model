@@ -4902,7 +4902,7 @@ fn building_element_from_input(
         } => BuildingElement::Transparent(BuildingElementTransparent::new(
             *pitch,
             init_resistance_or_uvalue_from_input_struct(u_value_input, *pitch, element_name)?,
-            Some(*orientation),
+            *orientation,
             *g_value,
             *frame_area_fraction,
             *base_height,
