@@ -1,6 +1,6 @@
 use crate::core::controls::time_control::{ControlSetPoint, OnOffControl, SetpointTimeControl};
 use crate::core::external_conditions::{
-    CalculatedDirectDiffuseTotalIrradiance, ExternalConditions, WindowShadingObject,
+    CalculatedDirectDiffuseTotalIrradiance, ExternalConditions, WindowShading,
 };
 use crate::core::simulation_time::SimulationTimeIterator;
 use crate::core::simulation_time::Timestep;
@@ -1221,7 +1221,7 @@ pub(crate) trait SolarRadiationInteraction {
         &mut self,
         pitch: f64,
         orientation: Orientation360,
-        shading: Option<Vec<WindowShadingObject>>,
+        shading: Option<Vec<WindowShading>>,
         base_height: f64,
         projected_height: f64,
         width: f64,
@@ -1240,8 +1240,8 @@ pub(crate) trait SolarRadiationInteraction {
     fn external_pitch(&self) -> f64;
     fn set_orientation(&mut self, orientation: Orientation360);
     fn orientation(&self) -> Orientation360;
-    fn set_shading(&mut self, shading: Option<Vec<WindowShadingObject>>);
-    fn shading(&self) -> &[WindowShadingObject];
+    fn set_shading(&mut self, shading: Option<Vec<WindowShading>>);
+    fn shading(&self) -> &[WindowShading];
     fn set_base_height(&mut self, base_height: f64);
     fn base_height(&self) -> f64;
     fn set_projected_height(&mut self, projected_height: f64);
@@ -1272,7 +1272,7 @@ pub(crate) trait SolarRadiationInteractionAbsorbed: SolarRadiationInteraction {
         &mut self,
         pitch: f64,
         orientation: Orientation360,
-        shading: Option<Vec<WindowShadingObject>>,
+        shading: Option<Vec<WindowShading>>,
         base_height: f64,
         projected_height: f64,
         width: f64,
@@ -1386,7 +1386,7 @@ pub(crate) trait SolarRadiationInteractionNotExposed: SolarRadiationInteraction 
 pub(crate) struct BuildingElementOpaque {
     area: f64,
     external_conditions: Arc<ExternalConditions>,
-    shading: Option<Vec<WindowShadingObject>>,
+    shading: Option<Vec<WindowShading>>,
     r_c: f64,
     _internal_pitch: f64,
     external_pitch: f64,
@@ -1597,11 +1597,11 @@ impl SolarRadiationInteraction for BuildingElementOpaque {
         self.orientation
     }
 
-    fn set_shading(&mut self, shading: Option<Vec<WindowShadingObject>>) {
+    fn set_shading(&mut self, shading: Option<Vec<WindowShading>>) {
         self.shading = shading;
     }
 
-    fn shading(&self) -> &[WindowShadingObject] {
+    fn shading(&self) -> &[WindowShading] {
         match self.shading {
             Some(ref shading) => &shading[..],
             None => &[],
@@ -1685,7 +1685,7 @@ pub(crate) struct BuildingElementPartyWall {
     r_u: f64,
     external_pitch: f64,
     orientation: Orientation360,
-    shading: Option<Vec<WindowShadingObject>>,
+    shading: Option<Vec<WindowShading>>,
     base_height: f64,
     projected_height: f64,
     width: f64,
@@ -1944,11 +1944,11 @@ impl SolarRadiationInteraction for BuildingElementPartyWall {
         self.orientation
     }
 
-    fn set_shading(&mut self, shading: Option<Vec<WindowShadingObject>>) {
+    fn set_shading(&mut self, shading: Option<Vec<WindowShading>>) {
         self.shading = shading;
     }
 
-    fn shading(&self) -> &[WindowShadingObject] {
+    fn shading(&self) -> &[WindowShading] {
         match self.shading {
             Some(ref shading) => &shading[..],
             None => &[],
@@ -2184,11 +2184,11 @@ impl SolarRadiationInteraction for BuildingElementAdjacentConditionedSpace {
         self.orientation
     }
 
-    fn set_shading(&mut self, _shading: Option<Vec<WindowShadingObject>>) {
+    fn set_shading(&mut self, _shading: Option<Vec<WindowShading>>) {
         // do nothing
     }
 
-    fn shading(&self) -> &[WindowShadingObject] {
+    fn shading(&self) -> &[WindowShading] {
         &[]
     }
 
@@ -2431,11 +2431,11 @@ impl SolarRadiationInteraction for BuildingElementAdjacentUnconditionedSpaceSimp
         0.0.into()
     }
 
-    fn set_shading(&mut self, _shading: Option<Vec<WindowShadingObject>>) {
+    fn set_shading(&mut self, _shading: Option<Vec<WindowShading>>) {
         // do nothing
     }
 
-    fn shading(&self) -> &[WindowShadingObject] {
+    fn shading(&self) -> &[WindowShading] {
         &[]
     }
 
@@ -2883,11 +2883,11 @@ impl SolarRadiationInteraction for BuildingElementGround {
         Default::default()
     }
 
-    fn set_shading(&mut self, _shading: Option<Vec<WindowShadingObject>>) {
+    fn set_shading(&mut self, _shading: Option<Vec<WindowShading>>) {
         // do nothing
     }
 
-    fn shading(&self) -> &[WindowShadingObject] {
+    fn shading(&self) -> &[WindowShading] {
         &[]
     }
 
@@ -3031,7 +3031,7 @@ pub(crate) struct BuildingElementTransparent {
     k_pli: [f64; 2],
     f_sky: f64,
     therm_rad_to_sky: f64,
-    shading: Vec<WindowShadingObject>,
+    shading: Vec<WindowShading>,
     treatment: Option<Vec<WindowTreatment>>,
 }
 
@@ -3062,7 +3062,7 @@ impl BuildingElementTransparent {
         base_height: f64,
         height: f64,
         width: f64,
-        shading: Option<Vec<WindowShadingObject>>,
+        shading: Option<Vec<WindowShading>>,
         treatment: Option<Vec<WindowTreatment>>,
         external_conditions: Arc<ExternalConditions>,
     ) -> Self {
@@ -3344,11 +3344,11 @@ impl SolarRadiationInteraction for BuildingElementTransparent {
         self.orientation
     }
 
-    fn set_shading(&mut self, shading: Option<Vec<WindowShadingObject>>) {
+    fn set_shading(&mut self, shading: Option<Vec<WindowShading>>) {
         self.shading = shading.unwrap_or_default();
     }
 
-    fn shading(&self) -> &[WindowShadingObject] {
+    fn shading(&self) -> &[WindowShading] {
         self.shading.as_slice()
     }
 
@@ -3632,26 +3632,30 @@ mod tests {
 
     #[fixture]
     fn external_conditions(simulation_time: SimulationTimeIterator) -> Arc<ExternalConditions> {
-        Arc::new(ExternalConditions::new(
-            &simulation_time,
-            vec![0.0, 5.0, 10.0, 15.0],
-            vec![],
-            vec![],
-            vec![0.0; 4],
-            vec![0.0; 4],
-            vec![],
-            55.0,
-            0.0,
-            0,
-            0,
-            None,
-            1.0,
-            None,
-            None,
-            false,
-            false,
-            None,
-        ))
+        Arc::new(
+            ExternalConditions::new(
+                &simulation_time,
+                vec![0.0, 5.0, 10.0, 15.0],
+                vec![],
+                vec![],
+                vec![0.0; 4],
+                vec![0.0; 4],
+                vec![],
+                55.0,
+                0.0,
+                0,
+                0,
+                None,
+                1.0,
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+            )
+            .unwrap(),
+        )
     }
 
     #[fixture]
@@ -4385,26 +4389,30 @@ mod tests {
             airtemp.extend(&air_temp_day_dec);
         }
 
-        Arc::new(ExternalConditions::new(
-            &simulation_time_for_ground.iter(),
-            airtemp,
-            vec![2.; 8760],
-            vec![180.; 8760].into_iter().map(Into::into).collect(),
-            vec![0.0; 8760],
-            vec![0.0; 8760],
-            vec![0.0; 8760],
-            55.0,
-            0.0,
-            0,
-            0,
-            None,
-            1.,
-            None,
-            Some(DaylightSavingsConfig::NotApplicable),
-            false,
-            false,
-            None,
-        ))
+        Arc::new(
+            ExternalConditions::new(
+                &simulation_time_for_ground.iter(),
+                airtemp,
+                vec![2.; 8760],
+                vec![180.; 8760].into_iter().map(Into::into).collect(),
+                vec![0.0; 8760],
+                vec![0.0; 8760],
+                vec![0.0; 8760],
+                55.0,
+                0.0,
+                0,
+                0,
+                None,
+                1.,
+                None,
+                Some(DaylightSavingsConfig::NotApplicable),
+                false,
+                false,
+                None,
+                None,
+            )
+            .unwrap(),
+        )
     }
 
     // skip test_init_invalid_floor_type and test_init_invalid_edge_type because Rust would not allow invalid values
@@ -4425,26 +4433,30 @@ mod tests {
         simulation_time: SimulationTime,
         floor_data: FloorData,
     ) -> BuildingElementGround {
-        let external_conditions = Arc::new(ExternalConditions::new(
-            &simulation_time.iter(),
-            vec![1.; 8760],
-            vec![1.; 8760],
-            vec![],
-            vec![0.0; 8760],
-            vec![0.0; 8760],
-            vec![],
-            55.0,
-            0.0,
-            0,
-            0,
-            None,
-            1.,
-            None,
-            Some(DaylightSavingsConfig::NotApplicable),
-            false,
-            false,
-            None,
-        ));
+        let external_conditions = Arc::new(
+            ExternalConditions::new(
+                &simulation_time.iter(),
+                vec![1.; 8760],
+                vec![1.; 8760],
+                vec![],
+                vec![0.0; 8760],
+                vec![0.0; 8760],
+                vec![],
+                55.0,
+                0.0,
+                0,
+                0,
+                None,
+                1.,
+                None,
+                Some(DaylightSavingsConfig::NotApplicable),
+                false,
+                false,
+                None,
+                None,
+            )
+            .unwrap(),
+        );
 
         BuildingElementGround::new(
             30.0,
@@ -4524,7 +4536,9 @@ mod tests {
             false,
             false,
             None,
-        );
+            None,
+        )
+        .unwrap();
 
         BuildingElementGround::new(
             60.0,
@@ -5007,7 +5021,7 @@ mod tests {
         fn set_projected_height(&mut self, _: f64) {
             unreachable!()
         }
-        fn set_shading(&mut self, _shading: Option<Vec<WindowShadingObject>>) {
+        fn set_shading(&mut self, _shading: Option<Vec<WindowShading>>) {
             unreachable!()
         }
         fn set_solar_absorption_coeff(&mut self, _: f64) {
@@ -5016,7 +5030,7 @@ mod tests {
         fn set_width(&mut self, _: f64) {
             unreachable!()
         }
-        fn shading(&self) -> &[WindowShadingObject] {
+        fn shading(&self) -> &[WindowShading] {
             unreachable!()
         }
         fn solar_absorption_coeff(&self) -> f64 {
@@ -5116,26 +5130,30 @@ mod tests {
     fn transparent_building_element(
         simulation_time: SimulationTimeIterator,
     ) -> BuildingElementTransparent {
-        let external_conditions = Arc::new(ExternalConditions::new(
-            &simulation_time,
-            vec![0.0, 5.0, 10.0, 15.0],
-            vec![],
-            vec![],
-            vec![0.0; 4],
-            vec![0.0; 4],
-            vec![0.0; 4],
-            55.0,
-            0.0,
-            0,
-            0,
-            None,
-            1.0,
-            None,
-            None,
-            false,
-            false,
-            None,
-        ));
+        let external_conditions = Arc::new(
+            ExternalConditions::new(
+                &simulation_time,
+                vec![0.0, 5.0, 10.0, 15.0],
+                vec![],
+                vec![],
+                vec![0.0; 4],
+                vec![0.0; 4],
+                vec![0.0; 4],
+                55.0,
+                0.0,
+                0,
+                0,
+                None,
+                1.0,
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+            )
+            .unwrap(),
+        );
 
         BuildingElementTransparent::new(
             90.,
@@ -5360,26 +5378,30 @@ mod tests {
         ]
         .into();
 
-        Arc::new(ExternalConditions::new(
-            &simulation_time,
-            vec![0.0, 5.0, 10.0, 15.0],
-            vec![0.0; 4],
-            vec![0.0; 4].into_iter().map(Into::into).collect(),
-            diffuse_horizontal_radiations,
-            vec![0.0, 0., 0., 0.],
-            vec![0.0; 4],
-            55.0,
-            0.0,
-            0,
-            0,
-            None,
-            1.0,
-            None,
-            None,
-            false,
-            false,
-            shading_segments,
-        ))
+        Arc::new(
+            ExternalConditions::new(
+                &simulation_time,
+                vec![0.0, 5.0, 10.0, 15.0],
+                vec![0.0; 4],
+                vec![0.0; 4].into_iter().map(Into::into).collect(),
+                diffuse_horizontal_radiations,
+                vec![0.0, 0., 0., 0.],
+                vec![0.0; 4],
+                55.0,
+                0.0,
+                0,
+                0,
+                None,
+                1.0,
+                None,
+                None,
+                false,
+                false,
+                shading_segments,
+                None,
+            )
+            .unwrap(),
+        )
     }
     #[rstest]
     fn test_solar_gains_for_transparent(

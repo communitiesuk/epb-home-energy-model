@@ -3279,7 +3279,9 @@ mod tests {
                 false,
                 false,
                 None,
+                None,
             )
+            .unwrap()
         }
 
         #[fixture]
@@ -3591,7 +3593,9 @@ mod tests {
                     {"start360": 315, "end360": 360}
                 ]))
                 .unwrap(),
+                None,
             )
+            .unwrap()
         }
 
         fn external_conditions_48_hours() -> ExternalConditions {
@@ -3638,7 +3642,9 @@ mod tests {
                     {"start360": 315, "end360": 360}
                 ]))
                 .unwrap(),
+                None,
             )
+            .unwrap()
         }
 
         fn external_sensor() -> ExternalSensor {
@@ -4392,7 +4398,9 @@ mod tests {
                     {"start360": 315, "end360": 360}
                 ]))
                 .unwrap(),
+                None,
             )
+            .unwrap()
         }
 
         #[fixture]
@@ -5518,7 +5526,9 @@ mod tests {
                 {"start360": 315, "end360": 360}
             ]))
             .unwrap(),
-        );
+            None,
+        )
+        .unwrap();
         let external_sensor: ExternalSensor = serde_json::from_value(json!({
             "correlation": [
                 {"temperature": 0.0, "max_charge": 1.0},

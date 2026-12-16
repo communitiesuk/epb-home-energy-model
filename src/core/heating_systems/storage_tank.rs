@@ -4067,26 +4067,30 @@ mod tests {
         ]
         .into();
 
-        Arc::new(ExternalConditions::new(
-            &simulation_time_for_storage_tank.iter(),
-            air_temps,
-            wind_speeds,
-            wind_directions,
-            diffuse_horizontal_radiations,
-            direct_beam_radiations,
-            solar_reflectivity_of_ground,
-            51.383,
-            -0.783,
-            0,
-            0,
-            Some(0),
-            1.0,
-            Some(1),
-            Some(DaylightSavingsConfig::NotApplicable),
-            false,
-            false,
-            shading_segments,
-        ))
+        Arc::new(
+            ExternalConditions::new(
+                &simulation_time_for_storage_tank.iter(),
+                air_temps,
+                wind_speeds,
+                wind_directions,
+                diffuse_horizontal_radiations,
+                direct_beam_radiations,
+                solar_reflectivity_of_ground,
+                51.383,
+                -0.783,
+                0,
+                0,
+                Some(0),
+                1.0,
+                Some(1),
+                Some(DaylightSavingsConfig::NotApplicable),
+                false,
+                false,
+                shading_segments,
+                None,
+            )
+            .unwrap(),
+        )
     }
 
     #[fixture]
@@ -4351,26 +4355,30 @@ mod tests {
         ]
         .into();
 
-        Arc::new(ExternalConditions::new(
-            &simulation_time_for_storage_tank.iter(),
-            air_temps,
-            wind_speeds,
-            wind_directions,
-            diffuse_horizontal_radiations,
-            direct_beam_radiations,
-            solar_reflectivity_of_ground,
-            latitude,
-            longitude,
-            timezone,
-            start_day,
-            Some(end_day),
-            time_series_step,
-            Some(january_first),
-            Some(DaylightSavingsConfig::NotApplicable),
-            leap_day_included,
-            direct_beam_conversion_needed,
-            shading_segments,
-        ))
+        Arc::new(
+            ExternalConditions::new(
+                &simulation_time_for_storage_tank.iter(),
+                air_temps,
+                wind_speeds,
+                wind_directions,
+                diffuse_horizontal_radiations,
+                direct_beam_radiations,
+                solar_reflectivity_of_ground,
+                latitude,
+                longitude,
+                timezone,
+                start_day,
+                Some(end_day),
+                time_series_step,
+                Some(january_first),
+                Some(DaylightSavingsConfig::NotApplicable),
+                leap_day_included,
+                direct_beam_conversion_needed,
+                shading_segments,
+                None,
+            )
+            .unwrap(),
+        )
     }
 
     #[fixture]
@@ -4521,26 +4529,30 @@ mod tests {
         ]
         .into();
 
-        Arc::new(ExternalConditions::new(
-            &simulation_time_for_solar_thermal.iter(),
-            air_temps,
-            wind_speeds,
-            wind_directions,
-            diffuse_horizontal_radiations,
-            direct_beam_radiations,
-            solar_reflectivity_of_ground,
-            51.383,
-            -0.783,
-            0,
-            212,
-            Some(212),
-            1.0,
-            Some(1),
-            Some(DaylightSavingsConfig::NotApplicable),
-            false,
-            false,
-            shading_segments,
-        ))
+        Arc::new(
+            ExternalConditions::new(
+                &simulation_time_for_solar_thermal.iter(),
+                air_temps,
+                wind_speeds,
+                wind_directions,
+                diffuse_horizontal_radiations,
+                direct_beam_radiations,
+                solar_reflectivity_of_ground,
+                51.383,
+                -0.783,
+                0,
+                212,
+                Some(212),
+                1.0,
+                Some(1),
+                Some(DaylightSavingsConfig::NotApplicable),
+                false,
+                false,
+                shading_segments,
+                None,
+            )
+            .unwrap(),
+        )
     }
 
     #[fixture]

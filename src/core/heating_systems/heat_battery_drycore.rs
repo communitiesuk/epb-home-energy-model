@@ -2114,8 +2114,10 @@ mod tests {
             DaylightSavingsConfig::NotApplicable.into(),
             false,
             false,
-            vec![].into(),
+            None,
+            None,
         )
+        .unwrap()
         .into()
     }
 

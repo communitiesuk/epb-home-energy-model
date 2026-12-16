@@ -3445,7 +3445,9 @@ mod tests {
                 ]
             ))
             .unwrap(),
+            true.into(), // skip validation for this
         )
+        .unwrap()
     }
 
     #[fixture]

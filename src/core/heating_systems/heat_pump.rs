@@ -6732,7 +6732,9 @@ mod tests {
             false,
             false,
             shading_segments,
+            true.into(), // skip validation for this
         )
+        .unwrap()
     }
 
     fn create_temp_internal_air_fn(canned_value: f64) -> TempInternalAirFn {

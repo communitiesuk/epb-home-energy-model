@@ -327,7 +327,7 @@ pub fn run_project(
         #[instrument(skip_all)]
         fn resolve_external_conditions(
             input: &Input,
-        ) -> ExternalConditions {
+        ) -> anyhow::Result<ExternalConditions> {
             external_conditions_from_input(
                 input.external_conditions.clone(),
                 input.simulation_time,
@@ -335,7 +335,7 @@ pub fn run_project(
         }
 
         let corpus = {
-            let external_conditions = resolve_external_conditions(&input);
+            let external_conditions = resolve_external_conditions(&input)?;
 
             // 2. Build corpus from input and external conditions.
             #[instrument(skip_all)]
@@ -552,7 +552,7 @@ impl CalculationResult {
 pub fn external_conditions_from_input(
     input: Arc<ExternalConditionsInput>,
     simulation_time: SimulationTime,
-) -> ExternalConditions {
+) -> anyhow::Result<ExternalConditions> {
     ExternalConditions::new(
         &simulation_time.iter(),
         input.air_temperatures.clone().unwrap_or_default(),
@@ -578,6 +578,8 @@ pub fn external_conditions_from_input(
         false,
         input.direct_beam_conversion_needed.unwrap_or(false),
         input.shading_segments.clone(),
+        #[cfg(test)]
+        None,
     )
 }
 

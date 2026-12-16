@@ -3176,7 +3176,9 @@ mod tests {
                 {"start360": 315, "end360": 360}
             ]))
             .unwrap(),
+            None,
         )
+        .unwrap()
     }
 
     #[rstest]

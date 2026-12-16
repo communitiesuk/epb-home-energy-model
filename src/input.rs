@@ -1,4 +1,4 @@
-use crate::core::external_conditions::{ShadingSegment, WindowShadingObject};
+use crate::core::external_conditions::{ShadingSegment, WindowShading};
 use crate::core::heating_systems::heat_pump::TestLetter;
 use crate::core::schedule::{BooleanSchedule, NumericSchedule};
 use crate::core::simulation_time::SimulationTime;
@@ -4418,7 +4418,7 @@ pub enum BuildingElement {
         window_part_list: Vec<WindowPart>,
 
         #[validate]
-        shading: Vec<WindowShadingObject>,
+        shading: Vec<WindowShading>,
 
         #[validate]
         treatment: Option<Vec<WindowTreatment>>,
@@ -6218,7 +6218,7 @@ pub(crate) struct PhotovoltaicPanel {
     pub(crate) width: f64,
 
     #[validate]
-    pub(crate) shading: Vec<WindowShadingObject>,
+    pub(crate) shading: Vec<WindowShading>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
@@ -6285,7 +6285,7 @@ pub struct PhotovoltaicSystem {
     #[serde(rename = "EnergySupply")]
     pub(crate) energy_supply: ArcStr,
 
-    pub(crate) shading: Vec<WindowShadingObject>,
+    pub(crate) shading: Vec<WindowShading>,
 
     /// Peak power; represents the peak electrical AC power output from the inverter (unit: kW)
     #[validate(exclusive_minimum = 0.)]
@@ -9626,14 +9626,15 @@ mod tests {
 
         mod obstacle {
             use super::*;
+            use crate::core::external_conditions::WindowShadingObstacle;
 
             #[fixture]
             fn valid_example() -> JsonValue {
-                serde_json::to_value(WindowShadingObject::Obstacle {
+                serde_json::to_value(WindowShading::Obstacle(WindowShadingObstacle {
                     height: 10.,
                     distance: 10.,
                     transparency: 0.6,
-                })
+                }))
                 .unwrap()
             }
 
@@ -9644,19 +9645,20 @@ mod tests {
                 case::transparency_at_most_one(json!({"transparency": 2})),
             )]
             fn test_validate_range_constraints(valid_example: JsonValue, inputs: JsonValue) {
-                assert_range_constraints::<WindowShadingObject>(valid_example, inputs);
+                assert_range_constraints::<WindowShading>(valid_example, inputs);
             }
         }
 
         mod object {
             use super::*;
+            use crate::core::external_conditions::WindowShadingObject;
 
             #[fixture]
             fn valid_example() -> JsonValue {
-                serde_json::to_value(WindowShadingObject::SideFinLeft {
+                serde_json::to_value(WindowShading::SideFinLeft(WindowShadingObject {
                     depth: 10.,
                     distance: 1.5,
-                })
+                }))
                 .unwrap()
             }
 
@@ -9665,7 +9667,7 @@ mod tests {
                 case::distance_at_least_zero(json!({"distance": -1})),
             )]
             fn test_validate_range_constraints(valid_example: JsonValue, inputs: JsonValue) {
-                assert_range_constraints::<WindowShadingObject>(valid_example, inputs);
+                assert_range_constraints::<WindowShading>(valid_example, inputs);
             }
         }
     }

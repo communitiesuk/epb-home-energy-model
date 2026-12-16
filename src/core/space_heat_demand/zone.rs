@@ -2105,26 +2105,30 @@ mod tests {
             },
         ];
 
-        Arc::new(ExternalConditions::new(
-            &simulation_time.iter(),
-            air_temps,
-            wind_speeds,
-            wind_directions.into_iter().map(Into::into).collect(),
-            vec![333.0, 610.0, 572.0, 420.0, 0.0, 10.0, 90.0, 275.0],
-            vec![420.0, 750.0, 425.0, 500.0, 0.0, 40.0, 0.0, 388.0],
-            vec![0.2; 8760],
-            51.42,
-            -0.75,
-            0,
-            0,
-            None,
-            1.0,
-            None,
-            Some(DaylightSavingsConfig::NotApplicable),
-            false,
-            false,
-            shading_segments.into(),
-        ))
+        Arc::new(
+            ExternalConditions::new(
+                &simulation_time.iter(),
+                air_temps,
+                wind_speeds,
+                wind_directions.into_iter().map(Into::into).collect(),
+                vec![333.0, 610.0, 572.0, 420.0, 0.0, 10.0, 90.0, 275.0],
+                vec![420.0, 750.0, 425.0, 500.0, 0.0, 40.0, 0.0, 388.0],
+                vec![0.2; 8760],
+                51.42,
+                -0.75,
+                0,
+                0,
+                None,
+                1.0,
+                None,
+                Some(DaylightSavingsConfig::NotApplicable),
+                false,
+                false,
+                shading_segments.into(),
+                None,
+            )
+            .unwrap(),
+        )
     }
 
     fn be_opaque_i(external_conditions: Arc<ExternalConditions>) -> BuildingElement {

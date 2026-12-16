@@ -8419,7 +8419,9 @@ mod tests {
             false,
             false,
             None,
+            None,
         )
+        .unwrap()
     }
 
     #[rstest]

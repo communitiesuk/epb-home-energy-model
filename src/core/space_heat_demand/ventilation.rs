@@ -4766,26 +4766,30 @@ mod tests {
             },
         ]
         .into();
-        Arc::new(ExternalConditions::new(
-            &simulation_time_iterator,
-            air_temps,
-            wind_speeds,
-            wind_directions,
-            diffuse_horizontal_radiations,
-            direct_beam_radiations,
-            vec![0.2; 8760],
-            51.42,
-            -0.75,
-            0,
-            0,
-            None,
-            1.0,
-            Some(1),
-            Some(DaylightSavingsConfig::NotApplicable),
-            false,
-            false,
-            shading_segments,
-        ))
+        Arc::new(
+            ExternalConditions::new(
+                &simulation_time_iterator,
+                air_temps,
+                wind_speeds,
+                wind_directions,
+                diffuse_horizontal_radiations,
+                direct_beam_radiations,
+                vec![0.2; 8760],
+                51.42,
+                -0.75,
+                0,
+                0,
+                None,
+                1.0,
+                Some(1),
+                Some(DaylightSavingsConfig::NotApplicable),
+                false,
+                false,
+                shading_segments,
+                None,
+            )
+            .unwrap(),
+        )
     }
 
     fn create_window(ctrl: Option<Arc<OnOffTimeControl>>, altitude: f64) -> Window {

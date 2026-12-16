@@ -2105,7 +2105,9 @@ mod tests {
             false,
             false,
             shading_segments,
+            None,
         )
+        .unwrap()
     }
 
     #[fixture]

@@ -533,7 +533,9 @@ mod tests {
                 },
             ]
             .into(),
+            None,
         )
+        .unwrap()
     }
 
     #[fixture]

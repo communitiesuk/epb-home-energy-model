@@ -66,57 +66,74 @@ pub(crate) struct ShadingObject {
 #[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(deny_unknown_fields, rename_all = "lowercase", tag = "type")]
-pub enum WindowShadingObject {
-    Obstacle {
-        /// Height of the top of the obstacle, measured from the same ground level that the
-        /// base_height of the shaded element is measured from. (unit: m)
-        #[validate(exclusive_minimum = 0.)]
-        height: f64,
+pub enum WindowShading {
+    Obstacle(#[validate] WindowShadingObstacle),
+    Overhang(#[validate] WindowShadingObject),
+    SideFinRight(#[validate] WindowShadingObject),
+    SideFinLeft(#[validate] WindowShadingObject),
+    Reveal(#[validate] WindowShadingObject),
+}
 
-        /// Horizontal distance from the shaded element to the obstacle. (unit: m)
-        #[validate(minimum = 0.)]
-        distance: f64,
+#[derive(Clone, Copy)]
+pub enum WindowShadingNoReveal {
+    Obstacle(WindowShadingObstacle),
+    Overhang(WindowShadingObject),
+    SideFinRight(WindowShadingObject),
+    SideFinLeft(WindowShadingObject),
+}
 
-        #[validate(minimum = 0.)]
-        #[validate(maximum = 1.)]
-        transparency: f64,
-    },
-    Overhang {
-        /// (unit: m)
-        #[validate(exclusive_minimum = 0.)]
-        depth: f64,
+impl From<WindowShading> for WindowShadingNoReveal {
+    fn from(window_shading: WindowShading) -> Self {
+        match window_shading {
+            WindowShading::Obstacle(obstacle) => Self::Obstacle(obstacle),
+            WindowShading::Overhang(overhang) => Self::Overhang(overhang),
+            WindowShading::SideFinRight(side_fin_right) => Self::SideFinRight(side_fin_right),
+            WindowShading::SideFinLeft(side_fin_left) => Self::SideFinLeft(side_fin_left),
+            WindowShading::Reveal(_) => panic!(
+                "Cannot convert a window shading variant that has not been converted from a reveal"
+            ),
+        }
+    }
+}
 
-        /// (unit: m)
-        #[validate(minimum = 0.)]
-        distance: f64,
-    },
-    SideFinRight {
-        /// (unit: m)
-        #[validate(exclusive_minimum = 0.)]
-        depth: f64,
+impl From<WindowShadingNoReveal> for WindowShading {
+    fn from(window_shading_no_reveal: WindowShadingNoReveal) -> Self {
+        match window_shading_no_reveal {
+            WindowShadingNoReveal::Obstacle(obstacle) => Self::Obstacle(obstacle),
+            WindowShadingNoReveal::Overhang(overhang) => Self::Overhang(overhang),
+            WindowShadingNoReveal::SideFinRight(side_fin_right) => {
+                Self::SideFinRight(side_fin_right)
+            }
+            WindowShadingNoReveal::SideFinLeft(side_fin_left) => Self::SideFinLeft(side_fin_left),
+        }
+    }
+}
 
-        /// (unit: m)
-        #[validate(minimum = 0.)]
-        distance: f64,
-    },
-    SideFinLeft {
-        /// (unit: m)
-        #[validate(exclusive_minimum = 0.)]
-        depth: f64,
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
+pub struct WindowShadingObstacle {
+    /// Height of the top of the obstacle, measured from the same ground level that the
+    /// base_height of the shaded element is measured from. (unit: m)
+    #[validate(exclusive_minimum = 0.)]
+    pub(crate) height: f64,
 
-        /// (unit: m)
-        #[validate(minimum = 0.)]
-        distance: f64,
-    },
-    Reveal {
-        /// (unit: m)
-        #[validate(exclusive_minimum = 0.)]
-        depth: f64,
+    /// Horizontal distance from the shaded element to the obstacle. (unit: m)
+    #[validate(minimum = 0.)]
+    pub(crate) distance: f64,
 
-        /// (unit: m)
-        #[validate(minimum = 0.)]
-        distance: f64,
-    },
+    #[validate(minimum = 0.)]
+    #[validate(maximum = 1.)]
+    pub(crate) transparency: f64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
+pub struct WindowShadingObject {
+    /// (unit: m)
+    #[validate(exclusive_minimum = 0.)]
+    pub(crate) depth: f64,
+
+    /// (unit: m)
+    #[validate(minimum = 0.)]
+    pub(crate) distance: f64,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -205,7 +222,22 @@ impl ExternalConditions {
         leap_day_included: bool,
         direct_beam_conversion_needed: bool,
         shading_segments: Option<Vec<ShadingSegment>>,
-    ) -> Self {
+        #[cfg(test)] skip_shading_validation: Option<bool>, // escape hatch for some test cases that don't pass valid shading segments
+    ) -> anyhow::Result<Self> {
+        // this is not done in upstream Python, but validate shading segments here so we don't need
+        // to check them again during the lifetime of this object
+        #[cfg(not(test))]
+        if let Some(shading_segments) = shading_segments.as_ref() {
+            Self::validate_shading_segments(shading_segments)?;
+        }
+        #[cfg(test)]
+        if let (false, Some(shading_segments)) = (
+            skip_shading_validation.unwrap_or(false),
+            shading_segments.as_ref(),
+        ) {
+            Self::validate_shading_segments(shading_segments)?;
+        }
+
         let days_in_year = if leap_day_included { 366 } else { 365 };
         let hours_in_year = days_in_year * HOURS_IN_DAY;
         let time_shift = init_time_shift(timezone, longitude);
@@ -348,7 +380,7 @@ impl ExternalConditions {
             })
             .collect_vec();
 
-        Self {
+        Ok(Self {
             air_temps,
             air_temp_annual: OnceLock::new(),
             air_temps_monthly: Default::default(),
@@ -371,7 +403,7 @@ impl ExternalConditions {
             f1_circumsolar_brightness_coefficients,
             f2_horizontal_brightness_coefficients,
             sun_vectors,
-        }
+        })
     }
 
     pub(crate) fn air_temp(&self, timestep: Timestep) -> f64 {
@@ -887,34 +919,64 @@ impl ExternalConditions {
 
     /// for complex (environment) shading objects, we need to know which
     /// segment the azimuth of the sun occupies at each timestep
-    fn get_segment(&self, timestep: Timestep) -> anyhow::Result<ShadingSegment> {
+    fn get_segment(&self, timestep: Timestep) -> ShadingSegment {
         let current_hour_idx = timestep.current_hour() as usize;
         let azimuth = self.solar_azimuth_angles[current_hour_idx];
 
-        let mut previous_segment_end: Option<Orientation360> = None;
-
         if let Some(shading_segments) = self.shading_segments.as_ref() {
             for segment in shading_segments {
-                if let Some(previous_segment_end) = previous_segment_end {
-                    if previous_segment_end.angle() != segment.start360.angle() {
-                        return Err(anyhow!("Gaps or overlaps between segments not allowed."));
-                    }
-                }
-                previous_segment_end = Some(segment.end360);
-                if segment.end360.angle() < segment.start360.angle() {
-                    return Err(anyhow!(
-                        "End orientation is less than the start orientation. Check shading inputs.",
-                    ));
-                }
+                // validation removed from here vs upstream Python so it occurs on building the object
                 if azimuth < segment.start360.transform_to_180()
                     && azimuth > segment.end360.transform_to_180()
                 {
-                    return Ok(segment.clone());
+                    return segment.clone();
                 }
             }
         }
 
-        Err(anyhow!("Solar segment not found. Check shading inputs."))
+        unreachable!("Solar segment is always expected to be findable with a validated set.")
+    }
+
+    fn validate_shading_segments(segments: &[ShadingSegment]) -> Result<(), anyhow::Error> {
+        // check start of first segment is same as end of last
+        let first_start = segments
+            .first()
+            .ok_or_else(|| anyhow!("Shading segments are empty"))?
+            .start360
+            .angle();
+        let last_end = segments
+            .last()
+            .ok_or_else(|| anyhow!("Shading segments are empty"))?
+            .end360
+            .angle();
+
+        if first_start.rem_euclid(360.0) != last_end.rem_euclid(360.0) {
+            return Err(anyhow!(
+                "First shading segment start orientation is not same as last shading segment end orientation. Check shading inputs.",
+            ));
+        }
+
+        let mut previous_segment_end: Option<Orientation360> = None;
+
+        for segment in segments {
+            if let Some(previous_end) = previous_segment_end {
+                if segment.start360.angle() != previous_end.angle() {
+                    return Err(anyhow!(
+                        "Shading segments do not tesselate. Check shading inputs. Angles were: {} and {}",
+                        previous_end.angle(),
+                        segment.start360.angle(),
+                    ));
+                }
+            }
+            previous_segment_end.replace(segment.end360);
+            if segment.start360.angle() > segment.end360.angle() {
+                return Err(anyhow!(
+                    "Start orientation is greater than the end orientation. Check shading inputs.",
+                ));
+            }
+        }
+
+        Ok(())
     }
 
     fn obstacle_shading_height(
@@ -1001,9 +1063,9 @@ impl ExternalConditions {
         width: f64,
         tilt: f64,
         orientation: Orientation360,
-        window_shading: Option<&[WindowShadingObject]>,
+        window_shading: Option<&[WindowShadingNoReveal]>,
         timestep: Timestep,
-    ) -> anyhow::Result<f64> {
+    ) -> f64 {
         // first check if the surface is outside the solar beam
         // if so then direct shading is complete and we don't need to
         // calculate shading from objects
@@ -1022,7 +1084,7 @@ impl ExternalConditions {
         //  very close to cast a shadow on the surface in question anyway),
         //  so that results in the unshaded case will be correct.
         if self.outside_solar_beam(tilt, orientation, timestep) {
-            return Ok(1.0);
+            return 1.0;
         }
 
         let orientation180 = orientation.transform_to_180();
@@ -1033,7 +1095,7 @@ impl ExternalConditions {
         let mut wfinl = 0.0;
 
         // first process the distant (environment) shading for this building element
-        let segment = self.get_segment(timestep)?;
+        let segment = self.get_segment(timestep);
 
         for shading_object in segment.shading_objects.iter() {
             match shading_object.object_type {
@@ -1069,17 +1131,20 @@ impl ExternalConditions {
             let azimuth = self.solar_azimuth_angles[current_hour as usize];
             for shading_object in window_shading {
                 match shading_object {
-                    WindowShadingObject::Obstacle { .. } => {
+                    WindowShadingNoReveal::Obstacle { .. } => {
                         // For nearby obstacles, skip this loop. These will be dealt with later
                         continue;
                     }
-                    WindowShadingObject::Overhang { depth, distance } => {
+                    WindowShadingNoReveal::Overhang(WindowShadingObject { depth, distance }) => {
                         let new_shade_height = (depth * altitude.to_radians().tan()
                             / (azimuth - orientation180).to_radians().cos())
                             - distance;
                         hshade_ovh = max_of_2(hshade_ovh, new_shade_height);
                     }
-                    WindowShadingObject::SideFinRight { depth, distance } => {
+                    WindowShadingNoReveal::SideFinRight(WindowShadingObject {
+                        depth,
+                        distance,
+                    }) => {
                         // check if the sun is in the opposite direction
                         let check = azimuth - orientation180;
                         let new_finrshade = if check > 0. {
@@ -1089,7 +1154,7 @@ impl ExternalConditions {
                         };
                         wfinr = max_of_2(wfinr, new_finrshade);
                     }
-                    WindowShadingObject::SideFinLeft { depth, distance } => {
+                    WindowShadingNoReveal::SideFinLeft(WindowShadingObject { depth, distance }) => {
                         // check if the sun is in the opposite direction
                         let check = azimuth - orientation180;
                         let new_finlshade = if check < 0. {
@@ -1099,7 +1164,6 @@ impl ExternalConditions {
                         };
                         wfinl = max_of_2(wfinl, new_finlshade);
                     }
-                    _ => return Err(anyhow!("unexpected window shading object type encountered")),
                 }
             }
         }
@@ -1134,11 +1198,11 @@ impl ExternalConditions {
 
         if let Some(window_shading) = window_shading {
             for shade_obj in window_shading {
-                if let WindowShadingObject::Obstacle {
+                if let WindowShadingNoReveal::Obstacle(WindowShadingObstacle {
                     height: shading_height,
                     distance,
                     transparency,
-                } = shade_obj
+                }) = shade_obj
                 {
                     let new_shade_height = self.obstacle_shading_height(
                         base_height,
@@ -1160,7 +1224,7 @@ impl ExternalConditions {
             }
         }
 
-        Ok(direct_shading_reduction_factor)
+        direct_shading_reduction_factor
     }
 
     /// calculates the shading factor of diffuse radiation due to external shading objects
@@ -1183,7 +1247,7 @@ impl ExternalConditions {
         base_height: f64,
         width: f64,
         orientation: Orientation360,
-        window_shading: Option<&Vec<WindowShadingObject>>,
+        window_shading: Option<&Vec<WindowShadingNoReveal>>,
         f_sky: f64,
         simtime: Timestep,
     ) -> anyhow::Result<f64> {
@@ -1455,7 +1519,8 @@ impl ExternalConditions {
         // above it and far below the smallest duplicated segment.
         const F_SKY_OVERSHOOT_TOLERANCE: f64 = 1e-12;
         if f_sky_new - f_sky > F_SKY_OVERSHOOT_TOLERANCE {
-            bail!("Shaded sky view factor ({f_sky_new}) exceeds the unshaded sky view factor ({f_sky}). Check that the shading segments cover the compass exactly once.");
+            // the following should be considered unreachable as validation of the shading segments ensures the compass is covered exactly once
+            unreachable!("Shaded sky view factor ({f_sky_new}) exceeds the unshaded sky view factor ({f_sky}). Check that the shading segments cover the compass exactly once.");
         }
         let f_sky_new = f_sky_new.min(f_sky);
 
@@ -1510,50 +1575,47 @@ impl ExternalConditions {
         // as a hint for e.g. smallvec to start using the heap for larger collections
         const HIGH_EXPECTED_SHADING_COUNT_THRESHOLD: usize = 16;
         type WindowShadingObjectGroup =
-            SmallVec<[WindowShadingObject; HIGH_EXPECTED_SHADING_COUNT_THRESHOLD]>;
+            SmallVec<[WindowShadingNoReveal; HIGH_EXPECTED_SHADING_COUNT_THRESHOLD]>;
 
         // unlike upstream Python, collecting straight to an f64 as there are never multiple diffuse factors to pick from
         let diffuse_factor: f64 = if window_shading.is_some() {
             // # Unpack window shading details
             let mut overhang_depths_distances: WindowShadingObjectGroup =
-                smallvec![WindowShadingObject::Overhang {
+                smallvec![WindowShadingNoReveal::Overhang(WindowShadingObject {
                     depth: 0.0,
                     distance: 1.0,
-                }]; // # [D,L] - L cannot be zero as this leads to divide-by-zero later on
+                })]; // # [D,L] - L cannot be zero as this leads to divide-by-zero later on
             let mut right_sidefin_depths_distances: WindowShadingObjectGroup =
-                smallvec![WindowShadingObject::SideFinRight {
+                smallvec![WindowShadingNoReveal::SideFinRight(WindowShadingObject {
                     depth: 0.0,
                     distance: 1.0,
-                }]; //# [D,L] - L cannot be zero as this leads to divide-by-zero later on
+                })]; //# [D,L] - L cannot be zero as this leads to divide-by-zero later on
             let mut left_sidefin_depths_distances: WindowShadingObjectGroup =
-                smallvec![WindowShadingObject::SideFinLeft {
+                smallvec![WindowShadingNoReveal::SideFinLeft(WindowShadingObject {
                     depth: 0.0,
                     distance: 1.0,
-                }]; // # [D,L] - L cannot be zero as this leads to divide-by-zero later on
+                })]; // # [D,L] - L cannot be zero as this leads to divide-by-zero later on
             let mut obstacle_heights_distances: WindowShadingObjectGroup =
-                smallvec![WindowShadingObject::Obstacle {
+                smallvec![WindowShadingNoReveal::Obstacle(WindowShadingObstacle {
                     height: 0.0,
                     distance: 1.0,
                     transparency: 0.0,
-                }]; // [H,L,Trans]
+                })]; // [H,L,Trans]
 
             if let Some(shading_objects) = window_shading {
                 for shading_object in shading_objects.iter() {
                     match shading_object {
-                        WindowShadingObject::Overhang { .. } => {
+                        WindowShadingNoReveal::Overhang { .. } => {
                             overhang_depths_distances.push(*shading_object);
                         }
-                        WindowShadingObject::SideFinLeft { .. } => {
+                        WindowShadingNoReveal::SideFinLeft { .. } => {
                             left_sidefin_depths_distances.push(*shading_object);
                         }
-                        WindowShadingObject::SideFinRight { .. } => {
+                        WindowShadingNoReveal::SideFinRight { .. } => {
                             right_sidefin_depths_distances.push(*shading_object);
                         }
-                        WindowShadingObject::Obstacle { .. } => {
+                        WindowShadingNoReveal::Obstacle { .. } => {
                             obstacle_heights_distances.push(*shading_object);
-                        }
-                        WindowShadingObject::Reveal { .. } => {
-                            bail!("shading object type 'reveal' not allowed in context of calculating diffuse shading reduction factor")
                         }
                     }
                 }
@@ -1576,14 +1638,14 @@ impl ExternalConditions {
             let mut f_sh_dif: f64 = Default::default();
             let mut f_sh_ref: f64 = Default::default();
 
-            let pools: [&[WindowShadingObject]; 4] = [
+            let pools: [&[WindowShadingNoReveal]; 4] = [
                 &overhang_depths_distances,
                 &right_sidefin_depths_distances,
                 &left_sidefin_depths_distances,
                 &obstacle_heights_distances,
             ];
             let product = CopyCartesianProduct::<
-                WindowShadingObject,
+                WindowShadingNoReveal,
                 HIGH_EXPECTED_SHADING_COUNT_THRESHOLD,
             >::new(&pools);
 
@@ -1596,35 +1658,41 @@ impl ExternalConditions {
                     obstacle_height_distance,
                 ) = (iteration[0], iteration[1], iteration[2], iteration[3]);
                 let (overhang_depth, overhang_distance) =
-                    if let WindowShadingObject::Overhang { depth, distance } =
-                        overhang_depth_distance
+                    if let WindowShadingNoReveal::Overhang(WindowShadingObject {
+                        depth,
+                        distance,
+                    }) = overhang_depth_distance
                     {
                         (depth, distance)
                     } else {
                         unreachable!()
                     };
                 let (left_sidefin_depth, left_sidefin_distance) =
-                    if let WindowShadingObject::SideFinLeft { depth, distance } =
-                        left_sidefin_depth_distance
+                    if let WindowShadingNoReveal::SideFinLeft(WindowShadingObject {
+                        depth,
+                        distance,
+                    }) = left_sidefin_depth_distance
                     {
                         (depth, distance)
                     } else {
                         unreachable!()
                     };
                 let (right_sidefin_depth, right_sidefin_distance) =
-                    if let WindowShadingObject::SideFinRight { depth, distance } =
-                        right_sidefin_depth_distance
+                    if let WindowShadingNoReveal::SideFinRight(WindowShadingObject {
+                        depth,
+                        distance,
+                    }) = right_sidefin_depth_distance
                     {
                         (depth, distance)
                     } else {
                         unreachable!()
                     };
                 let (obstacle_height, obstacle_distance, obstacle_transparency) =
-                    if let WindowShadingObject::Obstacle {
+                    if let WindowShadingNoReveal::Obstacle(WindowShadingObstacle {
                         height,
                         distance,
                         transparency,
-                    } = obstacle_height_distance
+                    }) = obstacle_height_distance
                     {
                         (height, distance, transparency)
                     } else {
@@ -1826,7 +1894,7 @@ impl ExternalConditions {
         width: f64,
         tilt: f64,
         orientation: Orientation360,
-        window_shading: &[WindowShadingObject],
+        window_shading: &[WindowShading],
         simulation_time: Timestep,
     ) -> anyhow::Result<(f64, f64)> {
         // # first check if there is any radiation. This is needed to prevent a potential
@@ -1855,7 +1923,7 @@ impl ExternalConditions {
             orientation,
             Some(&window_shading_expanded),
             simulation_time,
-        )?;
+        );
 
         let f_sky = Self::sky_view_factor(&tilt);
         let diffuse_shading_factor = self.diffuse_shading_reduction_factor(
@@ -1880,7 +1948,7 @@ impl ExternalConditions {
         width: f64,
         tilt: f64,
         orientation: Orientation360,
-        window_shading: &[WindowShadingObject],
+        window_shading: &[WindowShading],
         simulation_time: Timestep,
     ) -> anyhow::Result<f64> {
         let CalculatedDirectDiffuseTotalIrradiance(i_sol_dir, i_sol_dif, _, _) = self
@@ -1915,28 +1983,38 @@ impl ExternalConditions {
 
     /// Expands window shading reveals into more specific definitions for overhang and sides.
     pub fn window_shading_expand_reveals(
-        window_shading: &[WindowShadingObject],
-    ) -> Vec<WindowShadingObject> {
+        window_shading: &[WindowShading],
+    ) -> Vec<WindowShadingNoReveal> {
         let mut window_shading_expanded = vec![];
 
         for shading in window_shading {
-            if let WindowShadingObject::Reveal { depth, distance } = shading {
-                window_shading_expanded.push(WindowShadingObject::Overhang {
-                    depth: *depth,
-                    distance: *distance,
-                });
-                window_shading_expanded.push(WindowShadingObject::SideFinLeft {
-                    depth: *depth,
-                    distance: *distance,
-                });
-                window_shading_expanded.push(WindowShadingObject::SideFinRight {
-                    depth: *depth,
-                    distance: *distance,
-                });
+            if let WindowShading::Reveal(WindowShadingObject { depth, distance }) = shading {
+                window_shading_expanded.push(
+                    WindowShading::Overhang(WindowShadingObject {
+                        depth: *depth,
+                        distance: *distance,
+                    })
+                    .into(),
+                );
+                window_shading_expanded.push(
+                    WindowShading::SideFinLeft(WindowShadingObject {
+                        depth: *depth,
+                        distance: *distance,
+                    })
+                    .into(),
+                );
+                window_shading_expanded.push(
+                    WindowShading::SideFinRight(WindowShadingObject {
+                        depth: *depth,
+                        distance: *distance,
+                    })
+                    .into(),
+                );
             } else {
-                window_shading_expanded.push(*shading);
+                window_shading_expanded.push((*shading).into());
             }
         }
+
         window_shading_expanded
     }
 }
@@ -2178,7 +2256,7 @@ impl RelativeEq for DiffuseBreakdown {
 pub fn create_external_conditions(
     input: ExternalConditionsInput,
     simulation_time: &SimulationTimeIterator,
-) -> Result<ExternalConditions, ExternalConditionsDataMissingError> {
+) -> anyhow::Result<ExternalConditions> {
     // TODO (from Python) Some inputs are not currently used, so set to None here rather
     //       than requiring them in input file.
     // TODO (from Python) Read timezone from input file. For now, set timezone to 0 (GMT)
@@ -2186,7 +2264,7 @@ pub fn create_external_conditions(
     // Let direct beam conversion input be optional, this will be set if comes from weather file.
     let dir_beam_conversion = input.direct_beam_conversion_needed.unwrap_or(false);
 
-    Ok(ExternalConditions::new(
+    ExternalConditions::new(
         simulation_time,
         input
             .air_temperatures
@@ -2219,7 +2297,9 @@ pub fn create_external_conditions(
         false,
         dir_beam_conversion,
         input.shading_segments,
-    ))
+        #[cfg(test)]
+        None,
+    )
 }
 
 fn missing_data_error(field: &'static str) -> ExternalConditionsDataMissingError {
@@ -3062,6 +3142,34 @@ mod tests {
             leap_day_included(),
             direct_beam_conversion_needed(),
             shading_segments(),
+            None,
+        )
+        .unwrap()
+    }
+
+    fn external_conditions_with_shading(
+        segments: Vec<ShadingSegment>,
+    ) -> anyhow::Result<ExternalConditions> {
+        ExternalConditions::new(
+            &simulation_time().iter(),
+            air_temps(),
+            wind_speeds(),
+            wind_directions(),
+            diffuse_horizontal_radiation().to_vec(),
+            direct_beam_radiation().to_vec(),
+            solar_reflectivity_of_ground().to_vec(),
+            latitude(),
+            longitude(),
+            timezone(),
+            start_day(),
+            end_day(),
+            time_series_step(),
+            january_first(),
+            daylight_savings(),
+            leap_day_included(),
+            direct_beam_conversion_needed(),
+            segments.into(),
+            None,
         )
     }
 
@@ -3247,25 +3355,25 @@ mod tests {
         let orientation = Orientation360::create_from_180(180.).unwrap();
 
         // Create shading objects with reveal
-        let shading_with_reveal = vec![WindowShadingObject::Reveal {
+        let shading_with_reveal = vec![WindowShading::Reveal(WindowShadingObject {
             depth: reveal_depth,
             distance: reveal_distance,
-        }];
+        })];
 
         // Create shading objects with overhang and fins
         let shading_with_overhang_fin = vec![
-            WindowShadingObject::Overhang {
+            WindowShading::Overhang(WindowShadingObject {
                 depth: reveal_depth,
                 distance: reveal_distance,
-            },
-            WindowShadingObject::SideFinRight {
+            }),
+            WindowShading::SideFinRight(WindowShadingObject {
                 depth: reveal_depth,
                 distance: reveal_distance,
-            },
-            WindowShadingObject::SideFinLeft {
+            }),
+            WindowShading::SideFinLeft(WindowShadingObject {
                 depth: reveal_depth,
                 distance: reveal_distance,
-            },
+            }),
         ];
 
         for t_it in simulation_time.iter() {
@@ -4764,13 +4872,10 @@ mod tests {
     }
 
     #[rstest]
-    fn test_get_segment(
-        mut external_conditions: ExternalConditions,
-        simulation_time: SimulationTime,
-    ) {
+    fn test_get_segment(external_conditions: ExternalConditions, simulation_time: SimulationTime) {
         for (t_idx, t_it) in simulation_time.iter().enumerate() {
             assert_eq!(
-                external_conditions.get_segment(t_it).unwrap(),
+                external_conditions.get_segment(t_it),
                 [
                     ShadingSegment {
                         start360: Orientation360::create_from_180(90.).unwrap(),
@@ -4828,8 +4933,11 @@ mod tests {
             );
         }
 
+        // get_segment in the Rust does not perform this validation any more - perform tests against
+        // ExternalConditions::new as invalid segments should be caught here
+
         // For the gap in second shading segment
-        external_conditions.shading_segments = vec![
+        let external_conditions = external_conditions_with_shading(vec![
             ShadingSegment {
                 start360: Orientation360::create_from_180(180.).unwrap(),
                 end360: Orientation360::create_from_180(135.).unwrap(),
@@ -4845,15 +4953,12 @@ mod tests {
                 end360: Orientation360::create_from_180(45.).unwrap(),
                 ..Default::default()
             },
-        ]
-        .into();
+        ]);
 
-        assert!(external_conditions
-            .get_segment(simulation_time.iter().next().unwrap())
-            .is_err());
+        assert!(external_conditions.is_err());
 
         // For the value of end > start in second shading segment
-        external_conditions.shading_segments = vec![
+        let external_conditions = external_conditions_with_shading(vec![
             ShadingSegment {
                 start360: Orientation360::create_from_180(180.).unwrap(),
                 end360: Orientation360::create_from_180(135.).unwrap(),
@@ -4869,12 +4974,9 @@ mod tests {
                 end360: Orientation360::create_from_180(45.).unwrap(),
                 ..Default::default()
             },
-        ]
-        .into();
+        ]);
 
-        assert!(external_conditions
-            .get_segment(simulation_time.iter().next().unwrap())
-            .is_err());
+        assert!(external_conditions.is_err());
     }
 
     #[rstest]
@@ -4971,55 +5073,51 @@ mod tests {
         // Test first without window shading to get binary results 0.0 or 1.0 for in/out of the solar beam.
         for (t_idx, t_it) in simulation_time.iter().enumerate() {
             assert_eq!(
-                external_conditions
-                    .direct_shading_reduction_factor(
-                        base_height,
-                        height,
-                        width,
-                        tilt,
-                        orientation,
-                        Some(&window_shading),
-                        t_it
-                    )
-                    .unwrap(),
+                external_conditions.direct_shading_reduction_factor(
+                    base_height,
+                    height,
+                    width,
+                    tilt,
+                    orientation,
+                    Some(&window_shading),
+                    t_it
+                ),
                 [1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0][t_idx]
             );
         }
 
         // with window shading
-        let window_shading = vec![
-            WindowShadingObject::Overhang {
+        let window_shading = [
+            WindowShadingNoReveal::Overhang(WindowShadingObject {
                 depth: 0.5,
                 distance: 0.5,
-            },
-            WindowShadingObject::SideFinLeft {
+            }),
+            WindowShadingNoReveal::SideFinLeft(WindowShadingObject {
                 depth: 0.25,
                 distance: 0.1,
-            },
-            WindowShadingObject::Obstacle {
+            }),
+            WindowShadingNoReveal::Obstacle(WindowShadingObstacle {
                 distance: 0.1,
                 height: 0.5,
                 transparency: 0.2,
-            },
-            WindowShadingObject::SideFinRight {
+            }),
+            WindowShadingNoReveal::SideFinRight(WindowShadingObject {
                 depth: 0.25,
                 distance: 0.1,
-            },
+            }),
         ];
 
         for (t_idx, t_it) in simulation_time.iter().enumerate() {
             assert_relative_eq!(
-                external_conditions
-                    .direct_shading_reduction_factor(
-                        base_height,
-                        height,
-                        width,
-                        tilt,
-                        orientation,
-                        Some(&window_shading),
-                        t_it
-                    )
-                    .unwrap(),
+                external_conditions.direct_shading_reduction_factor(
+                    base_height,
+                    height,
+                    width,
+                    tilt,
+                    orientation,
+                    Some(&window_shading),
+                    t_it
+                ),
                 [
                     0.9201388647583034,
                     0.9552620660549097,
@@ -5038,17 +5136,15 @@ mod tests {
         let orientation = Orientation360::create_from_180(-20.).unwrap();
         for (t_idx, t_it) in simulation_time.iter().enumerate() {
             assert_relative_eq!(
-                external_conditions
-                    .direct_shading_reduction_factor(
-                        base_height,
-                        height,
-                        width,
-                        tilt,
-                        orientation,
-                        Some(&window_shading),
-                        t_it
-                    )
-                    .unwrap(),
+                external_conditions.direct_shading_reduction_factor(
+                    base_height,
+                    height,
+                    width,
+                    tilt,
+                    orientation,
+                    Some(&window_shading),
+                    t_it
+                ),
                 [
                     0.6972409598552184,
                     0.8692679435098958,
@@ -5067,17 +5163,15 @@ mod tests {
         let orientation = Orientation360::create_from_180(-90.).unwrap();
         for (t_idx, t_it) in simulation_time.iter().enumerate() {
             assert_relative_eq!(
-                external_conditions
-                    .direct_shading_reduction_factor(
-                        base_height,
-                        height,
-                        width,
-                        tilt,
-                        orientation,
-                        Some(&window_shading),
-                        t_it
-                    )
-                    .unwrap(),
+                external_conditions.direct_shading_reduction_factor(
+                    base_height,
+                    height,
+                    width,
+                    tilt,
+                    orientation,
+                    Some(&window_shading),
+                    t_it
+                ),
                 [
                     1.0,
                     1.0,
@@ -5117,17 +5211,15 @@ mod tests {
         ]);
         for (t_idx, t_it) in simulation_time.iter().enumerate() {
             assert_relative_eq!(
-                external_conditions
-                    .direct_shading_reduction_factor(
-                        base_height,
-                        height,
-                        width,
-                        tilt,
-                        orientation,
-                        Some(&window_shading),
-                        t_it
-                    )
-                    .unwrap(),
+                external_conditions.direct_shading_reduction_factor(
+                    base_height,
+                    height,
+                    width,
+                    tilt,
+                    orientation,
+                    Some(&window_shading),
+                    t_it
+                ),
                 [
                     0.9201388647583034,
                     0.9552620660549097,
@@ -5161,18 +5253,18 @@ mod tests {
         let width = 4.;
         let orientation = Orientation360::create_from_180(90.).unwrap();
         let window_shading = vec![
-            WindowShadingObject::Overhang {
+            WindowShadingNoReveal::Overhang(WindowShadingObject {
                 depth: 0.5,
                 distance: 0.5,
-            },
-            WindowShadingObject::SideFinLeft {
+            }),
+            WindowShadingNoReveal::SideFinLeft(WindowShadingObject {
                 depth: 0.25,
                 distance: 0.1,
-            },
-            WindowShadingObject::SideFinRight {
+            }),
+            WindowShadingNoReveal::SideFinRight(WindowShadingObject {
                 depth: 0.25,
                 distance: 0.1,
-            },
+            }),
         ];
         let f_sky = 0.5;
 
@@ -5249,18 +5341,18 @@ mod tests {
         let tilt = 0.;
         let orientation = Orientation360::create_from_180(90.).unwrap();
         let window_shading = vec![
-            WindowShadingObject::Overhang {
+            WindowShading::Overhang(WindowShadingObject {
                 depth: 0.5,
                 distance: 0.5,
-            },
-            WindowShadingObject::SideFinLeft {
+            }),
+            WindowShading::SideFinLeft(WindowShadingObject {
                 depth: 0.25,
                 distance: 0.1,
-            },
-            WindowShadingObject::SideFinRight {
+            }),
+            WindowShading::SideFinRight(WindowShadingObject {
                 depth: 0.25,
                 distance: 0.1,
-            },
+            }),
         ];
 
         for (t_idx, t_it) in simulation_time.iter().enumerate() {
@@ -5333,18 +5425,18 @@ mod tests {
 
         // Test window shading
         let window_shading_val = vec![
-            WindowShadingObject::Overhang {
+            WindowShading::Overhang(WindowShadingObject {
                 depth: 0.5,
                 distance: 0.5,
-            },
-            WindowShadingObject::SideFinLeft {
+            }),
+            WindowShading::SideFinLeft(WindowShadingObject {
                 depth: 0.25,
                 distance: 0.1,
-            },
-            WindowShadingObject::SideFinRight {
+            }),
+            WindowShading::SideFinRight(WindowShadingObject {
                 depth: 0.25,
                 distance: 0.1,
-            },
+            }),
         ];
 
         for (t_idx, t_it) in simulation_time.iter().enumerate() {
@@ -5554,18 +5646,18 @@ mod tests {
         let orientation = Orientation360::create_from_180(90.).unwrap();
 
         let window_shading = vec![
-            WindowShadingObject::Overhang {
+            WindowShadingNoReveal::Overhang(WindowShadingObject {
                 depth: 0.5,
                 distance: 0.5,
-            },
-            WindowShadingObject::SideFinLeft {
+            }),
+            WindowShadingNoReveal::SideFinLeft(WindowShadingObject {
                 depth: 0.25,
                 distance: 0.1,
-            },
-            WindowShadingObject::SideFinRight {
+            }),
+            WindowShadingNoReveal::SideFinRight(WindowShadingObject {
                 depth: 0.25,
                 distance: 0.1,
-            },
+            }),
         ];
 
         let f_sky = 0.5;
@@ -5611,7 +5703,9 @@ mod tests {
             leap_day_included(),
             direct_beam_conversion_needed(),
             Some(shading_segments),
-        );
+            true.into(), // skip validation
+        )
+        .unwrap();
 
         let iteration = simulation_time.iter().next().unwrap();
 
@@ -5707,6 +5801,7 @@ mod tests {
     }
 
     #[rstest]
+    #[should_panic]
     /// Test that segments covering the compass more than once are rejected.
     ///
     /// Nothing validates the coverage of the segment list when it is read, so a
@@ -5738,19 +5833,17 @@ mod tests {
                 .collect(),
         );
 
-        assert!(external_conditions
-            .diffuse_shading_reduction_factor(
-                diffuse_breakdown,
-                0.0,
-                3.3,
-                2.85,
-                3.3,
-                Orientation360::new(180.).unwrap(),
-                Some(&vec![]),
-                1.0,
-                simulation_time.iter().current_iteration()
-            )
-            .is_err());
+        let _ = external_conditions.diffuse_shading_reduction_factor(
+            diffuse_breakdown,
+            0.0,
+            3.3,
+            2.85,
+            3.3,
+            Orientation360::new(180.).unwrap(),
+            Some(&vec![]),
+            1.0,
+            simulation_time.iter().current_iteration(),
+        );
     }
 
     #[rstest]
@@ -5781,27 +5874,27 @@ mod tests {
         let orientation = Orientation360::create_from_180(180.).unwrap();
 
         let window_shading = vec![
-            WindowShadingObject::Overhang {
+            WindowShadingNoReveal::Overhang(WindowShadingObject {
                 depth: 0.5,
                 distance: 0.5,
-            },
-            WindowShadingObject::Overhang {
+            }),
+            WindowShadingNoReveal::Overhang(WindowShadingObject {
                 depth: 0.5,
                 distance: 10.,
-            },
-            WindowShadingObject::SideFinLeft {
+            }),
+            WindowShadingNoReveal::SideFinLeft(WindowShadingObject {
                 depth: 0.25,
                 distance: 0.1,
-            },
-            WindowShadingObject::SideFinRight {
+            }),
+            WindowShadingNoReveal::SideFinRight(WindowShadingObject {
                 depth: 0.25,
                 distance: 0.1,
-            },
-            WindowShadingObject::Obstacle {
+            }),
+            WindowShadingNoReveal::Obstacle(WindowShadingObstacle {
                 height: 10.,
                 distance: 0.1,
                 transparency: 0.2,
-            },
+            }),
         ];
 
         let shading_segments = vec![
@@ -5898,7 +5991,9 @@ mod tests {
             leap_day_included(),
             direct_beam_conversion_needed(),
             Some(shading_segments),
-        );
+            None,
+        )
+        .unwrap();
 
         let simtime = simulation_time.iter().current_iteration();
 

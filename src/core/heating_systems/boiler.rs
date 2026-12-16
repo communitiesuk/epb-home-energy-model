@@ -1909,7 +1909,7 @@ mod tests {
                 },
                 ShadingSegment {
                     start360: Orientation360::create_from_180(90.).unwrap(),
-                    end360: Orientation360::create_from_180(90.).unwrap(),
+                    end360: Orientation360::create_from_180(45.).unwrap(),
                     ..Default::default()
                 },
                 ShadingSegment {
@@ -1939,7 +1939,9 @@ mod tests {
                 },
             ]
             .into(),
+            None,
         )
+        .unwrap()
     }
 
     mod test_boiler_service_water_combi {

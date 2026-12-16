@@ -1,7 +1,7 @@
 use crate::core::energy_supply::inverter::Inverter;
 use crate::core::energy_supply::on_site_generation_base::OnSiteGeneration;
 use crate::core::external_conditions::{
-    CalculatedDirectDiffuseTotalIrradiance, ExternalConditions, WindowShadingObject,
+    CalculatedDirectDiffuseTotalIrradiance, ExternalConditions, WindowShading,
 };
 use crate::core::simulation_time::Timestep;
 use crate::core::space_heat_demand::building_element::projected_height;
@@ -42,7 +42,7 @@ pub(crate) struct PhotovoltaicPanel {
     width: f64,
     projected_height: f64,
     simulation_timestep: f64,
-    shading: Vec<WindowShadingObject>,
+    shading: Vec<WindowShading>,
 }
 
 impl PhotovoltaicPanel {
@@ -79,7 +79,7 @@ impl PhotovoltaicPanel {
         height: f64,
         width: f64,
         simulation_timestep: f64,
-        shading: Vec<WindowShadingObject>,
+        shading: Vec<WindowShading>,
     ) -> Self {
         Self {
             peak_power,
@@ -370,6 +370,7 @@ mod tests {
     };
     use crate::core::external_conditions::{
         DaylightSavingsConfig, ShadingObject, ShadingObjectType, ShadingSegment,
+        WindowShadingObject,
     };
     use crate::core::simulation_time::SimulationTime;
     use crate::core::simulation_time::SimulationTimeIterator;
@@ -392,90 +393,94 @@ mod tests {
     fn external_conditions(
         simulation_time_iterator: SimulationTimeIterator,
     ) -> Arc<ExternalConditions> {
-        Arc::new(ExternalConditions::new(
-            &simulation_time_iterator,
-            vec![0.0, 2.5, 5.0, 7.5, 10.0, 12.5, 15.0, 20.0],
-            vec![3.9, 3.8, 3.9, 4.1, 3.8, 4.2, 4.3, 4.1],
-            vec![220., 230., 240., 250., 260., 270., 270., 280.]
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-            vec![11., 25., 42., 52., 60., 44., 28., 15.],
-            vec![11., 25., 42., 52., 60., 44., 28., 15.],
-            vec![0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2],
-            51.42,
-            -0.75,
-            0,
-            0,
-            Some(0),
-            1.,
-            Some(1),
-            Some(DaylightSavingsConfig::NotApplicable),
-            false,
-            false,
-            vec![
-                ShadingSegment {
-                    start360: Orientation360::create_from_180(180.).unwrap(),
-                    end360: Orientation360::create_from_180(135.).unwrap(),
-                    ..Default::default()
-                },
-                ShadingSegment {
-                    start360: Orientation360::create_from_180(135.).unwrap(),
-                    end360: Orientation360::create_from_180(90.).unwrap(),
-                    shading_objects: vec![ShadingObject {
-                        object_type: ShadingObjectType::Overhang,
-                        height: 2.2,
-                        distance: 6.,
-                    }],
-                },
-                ShadingSegment {
-                    start360: Orientation360::create_from_180(90.).unwrap(),
-                    end360: Orientation360::create_from_180(45.).unwrap(),
-                    ..Default::default()
-                },
-                ShadingSegment {
-                    start360: Orientation360::create_from_180(45.).unwrap(),
-                    end360: Orientation360::create_from_180(0.).unwrap(),
-                    shading_objects: vec![
-                        ShadingObject {
-                            object_type: ShadingObjectType::Obstacle,
-                            height: 40.,
-                            distance: 4.,
-                        },
-                        ShadingObject {
+        Arc::new(
+            ExternalConditions::new(
+                &simulation_time_iterator,
+                vec![0.0, 2.5, 5.0, 7.5, 10.0, 12.5, 15.0, 20.0],
+                vec![3.9, 3.8, 3.9, 4.1, 3.8, 4.2, 4.3, 4.1],
+                vec![220., 230., 240., 250., 260., 270., 270., 280.]
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
+                vec![11., 25., 42., 52., 60., 44., 28., 15.],
+                vec![11., 25., 42., 52., 60., 44., 28., 15.],
+                vec![0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2],
+                51.42,
+                -0.75,
+                0,
+                0,
+                Some(0),
+                1.,
+                Some(1),
+                Some(DaylightSavingsConfig::NotApplicable),
+                false,
+                false,
+                vec![
+                    ShadingSegment {
+                        start360: Orientation360::create_from_180(180.).unwrap(),
+                        end360: Orientation360::create_from_180(135.).unwrap(),
+                        ..Default::default()
+                    },
+                    ShadingSegment {
+                        start360: Orientation360::create_from_180(135.).unwrap(),
+                        end360: Orientation360::create_from_180(90.).unwrap(),
+                        shading_objects: vec![ShadingObject {
                             object_type: ShadingObjectType::Overhang,
+                            height: 2.2,
+                            distance: 6.,
+                        }],
+                    },
+                    ShadingSegment {
+                        start360: Orientation360::create_from_180(90.).unwrap(),
+                        end360: Orientation360::create_from_180(45.).unwrap(),
+                        ..Default::default()
+                    },
+                    ShadingSegment {
+                        start360: Orientation360::create_from_180(45.).unwrap(),
+                        end360: Orientation360::create_from_180(0.).unwrap(),
+                        shading_objects: vec![
+                            ShadingObject {
+                                object_type: ShadingObjectType::Obstacle,
+                                height: 40.,
+                                distance: 4.,
+                            },
+                            ShadingObject {
+                                object_type: ShadingObjectType::Overhang,
+                                height: 3.,
+                                distance: 7.,
+                            },
+                        ],
+                    },
+                    ShadingSegment {
+                        start360: Orientation360::create_from_180(0.).unwrap(),
+                        end360: Orientation360::create_from_180(-45.).unwrap(),
+                        shading_objects: vec![ShadingObject {
+                            object_type: ShadingObjectType::Obstacle,
                             height: 3.,
-                            distance: 7.,
-                        },
-                    ],
-                },
-                ShadingSegment {
-                    start360: Orientation360::create_from_180(0.).unwrap(),
-                    end360: Orientation360::create_from_180(-45.).unwrap(),
-                    shading_objects: vec![ShadingObject {
-                        object_type: ShadingObjectType::Obstacle,
-                        height: 3.,
-                        distance: 8.,
-                    }],
-                },
-                ShadingSegment {
-                    start360: Orientation360::create_from_180(-45.).unwrap(),
-                    end360: Orientation360::create_from_180(-90.).unwrap(),
-                    ..Default::default()
-                },
-                ShadingSegment {
-                    start360: Orientation360::create_from_180(-90.).unwrap(),
-                    end360: Orientation360::create_from_180(-135.).unwrap(),
-                    ..Default::default()
-                },
-                ShadingSegment {
-                    start360: Orientation360::create_from_180(-135.).unwrap(),
-                    end360: Orientation360::create_from_180(-180.).unwrap(),
-                    ..Default::default()
-                },
-            ]
-            .into(),
-        ))
+                            distance: 8.,
+                        }],
+                    },
+                    ShadingSegment {
+                        start360: Orientation360::create_from_180(-45.).unwrap(),
+                        end360: Orientation360::create_from_180(-90.).unwrap(),
+                        ..Default::default()
+                    },
+                    ShadingSegment {
+                        start360: Orientation360::create_from_180(-90.).unwrap(),
+                        end360: Orientation360::create_from_180(-135.).unwrap(),
+                        ..Default::default()
+                    },
+                    ShadingSegment {
+                        start360: Orientation360::create_from_180(-135.).unwrap(),
+                        end360: Orientation360::create_from_180(-180.).unwrap(),
+                        ..Default::default()
+                    },
+                ]
+                .into(),
+                None,
+            )
+            .unwrap(),
+        )
     }
 
     fn energy_supply(simulation_time: SimulationTime) -> Arc<RwLock<EnergySupply>> {
@@ -548,18 +553,18 @@ mod tests {
             3.,
             simulation_time.step,
             vec![
-                WindowShadingObject::Overhang {
+                WindowShading::Overhang(WindowShadingObject {
                     depth: 0.5,
                     distance: 0.5,
-                },
-                WindowShadingObject::SideFinLeft {
+                }),
+                WindowShading::SideFinLeft(WindowShadingObject {
                     depth: 0.25,
                     distance: 0.1,
-                },
-                WindowShadingObject::SideFinRight {
+                }),
+                WindowShading::SideFinRight(WindowShadingObject {
                     depth: 0.25,
                     distance: 0.1,
-                },
+                }),
             ],
         )];
 
@@ -850,10 +855,10 @@ mod tests {
                     2.,
                     3.,
                     simulation_time.step,
-                    vec![WindowShadingObject::Overhang {
+                    vec![WindowShading::Overhang(WindowShadingObject {
                         depth: 1.5,
                         distance: 0.5,
-                    }],
+                    })],
                 ),
                 PhotovoltaicPanel::new(
                     2.5,
