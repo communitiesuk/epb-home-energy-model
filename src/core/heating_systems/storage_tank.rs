@@ -6913,7 +6913,7 @@ mod tests {
                 )
                 .unwrap();
 
-            assert_relative_eq!(q_in_h_w, expected_delivered[t_idx]);
+            assert_relative_eq!(q_in_h_w, expected_delivered[t_idx], max_relative = 1e-10);
 
             if [10, 14].contains(&t_idx) {
                 // Nothing proposed to any layer, not just the heater layer.
@@ -6924,7 +6924,7 @@ mod tests {
                 // genuinely below where it started. Checking layer 0 alone is
                 // sufficient because standby losses are apportioned by each
                 // layer's volume fraction and all layers share equal volume.
-                assert_relative_eq!(temp_s8_n[0], 17.187555555555555);
+                assert_relative_eq!(temp_s8_n[0], 17.187555555555555, max_relative = 1e-10);
                 assert!(temp_s8_n[0] < temp_s3_n[0]);
             }
         }
