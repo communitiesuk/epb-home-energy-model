@@ -47,7 +47,7 @@ impl OutputWriter for FileOutputWriter {
         file_extension: &str,
     ) -> anyhow::Result<impl Write> {
         Ok(BufWriter::new(File::create(self.directory_path.join(
-            formatx!(&self.file_template, location_key, file_extension).unwrap(),
+            formatx!(&self.file_template, location_key, file_extension)?,
         ))?))
     }
 

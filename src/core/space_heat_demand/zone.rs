@@ -517,139 +517,140 @@ impl Zone {
 
         let vector_x = self.fast_solver(&mut matrix_a, &mut vector_b)?;
 
-        let heat_balance = print_heat_balance.then(|| {
-            // Collect outputs, in W, for heat balance at air node
-            let temp_internal = vector_x[self.zone_idx];
-            let hb_gains_solar = F_SOL_C * gains_solar;
-            let hb_gains_internal = F_INT_C * gains_internal;
-            let hb_gains_heat_cool = f_hc_c * gains_heat_cool;
-            let hb_energy_to_change_temp =
-                -(self.c_int / delta_t) * (temp_internal - temp_prev[self.zone_idx]);
-            let hb_loss_thermal_bridges = self.tb_heat_trans_coeff * (temp_internal - temp_ext_air);
-            let hb_loss_infiltration_ventilation = h_ve * (temp_internal - avg_supply_temp);
-            let hb_loss_fabric = (hb_gains_solar
-                + hb_gains_internal
-                + hb_gains_heat_cool
-                + hb_energy_to_change_temp)
-                - (hb_loss_thermal_bridges + hb_loss_infiltration_ventilation);
-            let air_node = HeatBalanceAirNode {
-                solar_gains: hb_gains_solar,
-                internal_gains: hb_gains_internal,
-                heating_or_cooling_system_gains: hb_gains_heat_cool,
-                energy_to_change_internal_temperature: hb_energy_to_change_temp,
-                thermal_bridges: -hb_loss_thermal_bridges,
-                infiltration_ventilation: -hb_loss_infiltration_ventilation,
-                fabric_heat_loss: -hb_loss_fabric,
-            };
-
-            // Collect outputs, in W, for heat balance at internal fabric boundary
-            let fabric_int_sol = (1.0 - F_SOL_C) * gains_solar;
-            let fabric_int_int_gains = (1.0 - F_INT_C) * gains_internal;
-            let fabric_int_heat_cool = (1.0 - f_hc_c) * gains_heat_cool;
-
-            let fabric_int_air_convective = self
-                .building_elements
-                .iter()
-                .enumerate()
-                .map(|(eli_idx, eli)| {
-                    let idx = self.element_positions[eli_idx].1;
-                    let temp_int_surface = vector_x[idx];
-                    let air_node_temp = vector_x[self.zone_idx];
-
-                    eli.element.area()
-                        * ((eli.element.h_ci(
-                            temp_prev[self.zone_idx],
-                            temp_prev[self.element_positions[eli_idx].1],
-                        )) * (air_node_temp - temp_int_surface))
-                })
-                .sum::<f64>();
-
-            let internal_boundary = HeatBalanceInternalBoundary {
-                fabric_int_air_convective,
-                fabric_int_sol,
-                fabric_int_int_gains,
-                fabric_int_heat_cool,
-            };
-
-            // Collect outputs, in W, for heat balance at external boundary
-            let mut hb_fabric_ext_air_convective = 0.0;
-            let mut hb_fabric_ext_air_radiative = 0.0;
-            let mut hb_fabric_ext_sol = 0.0;
-            let mut hb_fabric_ext_sky = 0.0;
-            let mut hb_fabric_ext_opaque = 0.0;
-            let mut hb_fabric_ext_transparent = 0.0;
-            let mut hb_fabric_ext_ground = 0.0;
-            let mut hb_fabric_ext_ztc = 0.0;
-            let mut hb_fabric_ext_ztu = 0.0;
-
-            for (eli_idx, NamedBuildingElement { element: eli, .. }) in
-                self.building_elements.iter().enumerate()
-            {
-                // Get position in vector for the first (external) node of the building element
-                let idx = self.element_positions[eli_idx].0;
-                let temp_ext_surface = vector_x[idx];
-                let (i_sol_dir, i_sol_dif) = eli.i_sol_dir_dif(simtime);
-                let (f_sh_dir, f_sh_dif) = eli
-                    .shading_factors_direct_diffuse(simtime)
-                    .expect("Expected shading factors direct diffuse to be calculable.");
-                hb_fabric_ext_air_convective +=
-                    eli.area() * eli.h_ce() * (eli.temp_ext(simtime) - temp_ext_surface);
-                hb_fabric_ext_air_radiative +=
-                    eli.area() * eli.h_re() * (eli.temp_ext(simtime) - temp_ext_surface);
-                hb_fabric_ext_sol += eli.area()
-                    * eli.solar_absorption_coeff()
-                    * (i_sol_dif * f_sh_dif + i_sol_dir * f_sh_dir);
-                hb_fabric_ext_sky += eli.area() * (-eli.therm_rad_to_sky());
-                // fabric heat loss per building element type
-                let hb_fabric_ext = eli.area()
-                    * ((eli.h_ce()) * (eli.temp_ext(simtime) - temp_ext_surface))
-                    + eli.area() * (eli.h_re()) * (eli.temp_ext(simtime) - temp_ext_surface)
-                    + eli.area()
-                        * eli.solar_absorption_coeff()
-                        * (i_sol_dif * f_sh_dif + i_sol_dir * f_sh_dir)
-                    + eli.area() * (-eli.therm_rad_to_sky());
-                match eli.as_ref() {
-                    BuildingElement::Opaque(_) => {
-                        hb_fabric_ext_opaque += hb_fabric_ext;
-                    }
-                    BuildingElement::Transparent(_) => {
-                        hb_fabric_ext_transparent += hb_fabric_ext;
-                    }
-                    BuildingElement::Ground(_) => {
-                        hb_fabric_ext_ground += hb_fabric_ext;
-                    }
-                    BuildingElement::AdjacentConditionedSpace(_) => {
-                        hb_fabric_ext_ztc += hb_fabric_ext;
-                    }
-                    BuildingElement::AdjacentUnconditionedSpaceSimple(_) => {
-                        hb_fabric_ext_ztu += hb_fabric_ext;
-                    }
-                    BuildingElement::PartyWall(_) => hb_fabric_ext_ztu += hb_fabric_ext,
+        let heat_balance = print_heat_balance
+            .then(|| {
+                // Collect outputs, in W, for heat balance at air node
+                let temp_internal = vector_x[self.zone_idx];
+                let hb_gains_solar = F_SOL_C * gains_solar;
+                let hb_gains_internal = F_INT_C * gains_internal;
+                let hb_gains_heat_cool = f_hc_c * gains_heat_cool;
+                let hb_energy_to_change_temp =
+                    -(self.c_int / delta_t) * (temp_internal - temp_prev[self.zone_idx]);
+                let hb_loss_thermal_bridges =
+                    self.tb_heat_trans_coeff * (temp_internal - temp_ext_air);
+                let hb_loss_infiltration_ventilation = h_ve * (temp_internal - avg_supply_temp);
+                let hb_loss_fabric = (hb_gains_solar
+                    + hb_gains_internal
+                    + hb_gains_heat_cool
+                    + hb_energy_to_change_temp)
+                    - (hb_loss_thermal_bridges + hb_loss_infiltration_ventilation);
+                let air_node = HeatBalanceAirNode {
+                    solar_gains: hb_gains_solar,
+                    internal_gains: hb_gains_internal,
+                    heating_or_cooling_system_gains: hb_gains_heat_cool,
+                    energy_to_change_internal_temperature: hb_energy_to_change_temp,
+                    thermal_bridges: -hb_loss_thermal_bridges,
+                    infiltration_ventilation: -hb_loss_infiltration_ventilation,
+                    fabric_heat_loss: -hb_loss_fabric,
                 };
-            }
-            let external_boundary = HeatBalanceExternalBoundary {
-                solar_gains: gains_solar,
-                internal_gains: gains_internal,
-                heating_or_cooling_system_gains: gains_heat_cool,
-                thermal_bridges: -hb_loss_thermal_bridges,
-                infiltration_ventilation: -hb_loss_infiltration_ventilation,
-                fabric_ext_air_convective: hb_fabric_ext_air_convective,
-                fabric_ext_air_radiative: hb_fabric_ext_air_radiative,
-                fabric_ext_sol: hb_fabric_ext_sol,
-                fabric_ext_sky: hb_fabric_ext_sky,
-                opaque_fabric_ext: hb_fabric_ext_opaque,
-                transparent_fabric_ext: hb_fabric_ext_transparent,
-                ground_fabric_ext: hb_fabric_ext_ground,
-                ztc_fabric_ext: hb_fabric_ext_ztc,
-                ztu_fabric_ext: hb_fabric_ext_ztu,
-            };
 
-            HeatBalance {
-                air_node,
-                internal_boundary,
-                external_boundary,
-            }
-        });
+                // Collect outputs, in W, for heat balance at internal fabric boundary
+                let fabric_int_sol = (1.0 - F_SOL_C) * gains_solar;
+                let fabric_int_int_gains = (1.0 - F_INT_C) * gains_internal;
+                let fabric_int_heat_cool = (1.0 - f_hc_c) * gains_heat_cool;
+
+                let fabric_int_air_convective = self
+                    .building_elements
+                    .iter()
+                    .enumerate()
+                    .map(|(eli_idx, eli)| {
+                        let idx = self.element_positions[eli_idx].1;
+                        let temp_int_surface = vector_x[idx];
+                        let air_node_temp = vector_x[self.zone_idx];
+
+                        eli.element.area()
+                            * ((eli.element.h_ci(
+                                temp_prev[self.zone_idx],
+                                temp_prev[self.element_positions[eli_idx].1],
+                            )) * (air_node_temp - temp_int_surface))
+                    })
+                    .sum::<f64>();
+
+                let internal_boundary = HeatBalanceInternalBoundary {
+                    fabric_int_air_convective,
+                    fabric_int_sol,
+                    fabric_int_int_gains,
+                    fabric_int_heat_cool,
+                };
+
+                // Collect outputs, in W, for heat balance at external boundary
+                let mut hb_fabric_ext_air_convective = 0.0;
+                let mut hb_fabric_ext_air_radiative = 0.0;
+                let mut hb_fabric_ext_sol = 0.0;
+                let mut hb_fabric_ext_sky = 0.0;
+                let mut hb_fabric_ext_opaque = 0.0;
+                let mut hb_fabric_ext_transparent = 0.0;
+                let mut hb_fabric_ext_ground = 0.0;
+                let mut hb_fabric_ext_ztc = 0.0;
+                let mut hb_fabric_ext_ztu = 0.0;
+
+                for (eli_idx, NamedBuildingElement { element: eli, .. }) in
+                    self.building_elements.iter().enumerate()
+                {
+                    // Get position in vector for the first (external) node of the building element
+                    let idx = self.element_positions[eli_idx].0;
+                    let temp_ext_surface = vector_x[idx];
+                    let (i_sol_dir, i_sol_dif) = eli.i_sol_dir_dif(simtime);
+                    let (f_sh_dir, f_sh_dif) = eli.shading_factors_direct_diffuse(simtime)?;
+                    hb_fabric_ext_air_convective +=
+                        eli.area() * eli.h_ce() * (eli.temp_ext(simtime) - temp_ext_surface);
+                    hb_fabric_ext_air_radiative +=
+                        eli.area() * eli.h_re() * (eli.temp_ext(simtime) - temp_ext_surface);
+                    hb_fabric_ext_sol += eli.area()
+                        * eli.solar_absorption_coeff()
+                        * (i_sol_dif * f_sh_dif + i_sol_dir * f_sh_dir);
+                    hb_fabric_ext_sky += eli.area() * (-eli.therm_rad_to_sky());
+                    // fabric heat loss per building element type
+                    let hb_fabric_ext = eli.area()
+                        * ((eli.h_ce()) * (eli.temp_ext(simtime) - temp_ext_surface))
+                        + eli.area() * (eli.h_re()) * (eli.temp_ext(simtime) - temp_ext_surface)
+                        + eli.area()
+                            * eli.solar_absorption_coeff()
+                            * (i_sol_dif * f_sh_dif + i_sol_dir * f_sh_dir)
+                        + eli.area() * (-eli.therm_rad_to_sky());
+                    match eli.as_ref() {
+                        BuildingElement::Opaque(_) => {
+                            hb_fabric_ext_opaque += hb_fabric_ext;
+                        }
+                        BuildingElement::Transparent(_) => {
+                            hb_fabric_ext_transparent += hb_fabric_ext;
+                        }
+                        BuildingElement::Ground(_) => {
+                            hb_fabric_ext_ground += hb_fabric_ext;
+                        }
+                        BuildingElement::AdjacentConditionedSpace(_) => {
+                            hb_fabric_ext_ztc += hb_fabric_ext;
+                        }
+                        BuildingElement::AdjacentUnconditionedSpaceSimple(_) => {
+                            hb_fabric_ext_ztu += hb_fabric_ext;
+                        }
+                        BuildingElement::PartyWall(_) => hb_fabric_ext_ztu += hb_fabric_ext,
+                    };
+                }
+                let external_boundary = HeatBalanceExternalBoundary {
+                    solar_gains: gains_solar,
+                    internal_gains: gains_internal,
+                    heating_or_cooling_system_gains: gains_heat_cool,
+                    thermal_bridges: -hb_loss_thermal_bridges,
+                    infiltration_ventilation: -hb_loss_infiltration_ventilation,
+                    fabric_ext_air_convective: hb_fabric_ext_air_convective,
+                    fabric_ext_air_radiative: hb_fabric_ext_air_radiative,
+                    fabric_ext_sol: hb_fabric_ext_sol,
+                    fabric_ext_sky: hb_fabric_ext_sky,
+                    opaque_fabric_ext: hb_fabric_ext_opaque,
+                    transparent_fabric_ext: hb_fabric_ext_transparent,
+                    ground_fabric_ext: hb_fabric_ext_ground,
+                    ztc_fabric_ext: hb_fabric_ext_ztc,
+                    ztu_fabric_ext: hb_fabric_ext_ztu,
+                };
+
+                anyhow::Ok(HeatBalance {
+                    air_node,
+                    internal_boundary,
+                    external_boundary,
+                })
+            })
+            .transpose()?;
 
         Ok((vector_x, heat_balance))
     }
@@ -832,7 +833,10 @@ impl Zone {
         // use LU solver with partial pivoting
         // NB. .full_piv_lu() would give full pivoting which is slower but theoretically more
         // numerically stable - may be able to speed this up with static matrices
-        let vector_x = matrix_a.lu().solve(&vector_b).unwrap();
+        let vector_x = matrix_a
+            .lu()
+            .solve(&vector_b)
+            .ok_or(SolverError::MatrixNotInvertible)?;
 
         if vector_x.iter().any(|&val| val.is_nan()) {
             return Err(SolverError::SolverWillNotResolve(
@@ -1480,6 +1484,8 @@ fn isclose(a: &[f64], b: &[f64], rtol: Option<f64>, atol: Option<f64>) -> bool {
 pub(crate) enum SolverError {
     #[error("Detected that temperature calculation for a zone will not resolve: {}", .0)]
     SolverWillNotResolve(&'static str),
+    #[error("LU solve could not complete because matrix is not invertible")]
+    MatrixNotInvertible,
 }
 
 #[derive(Clone, Debug)]

@@ -1201,7 +1201,7 @@ impl Corpus {
         let energy_supply_conn_unmet_demand_zone = set_up_energy_supply_unmet_demand_zones(
             energy_supplies[UNMET_DEMAND_SUPPLY_NAME].clone(),
             &zone_processing_order,
-        );
+        )?;
 
         // The setpoint control each space heating and cooling system follows, by system name, so
         // that unmet demand can be measured against the setpoint the schedule requires rather than
@@ -2339,7 +2339,7 @@ impl Corpus {
             let mut ach_cooling = *ach_cooling_zone
                 .values()
                 .max_by(|a, b| a.total_cmp(b))
-                .unwrap();
+                .expect("We expect at least one zone to be indicated in the model, so there should be at least one ach_cooling_zone value here");
 
             // Do not open windows to an extent where it would cause any zone
             // temperature to fall below the heating setpoint for that zone
@@ -2351,7 +2351,7 @@ impl Corpus {
                 ach_cooling = ach_to_trigger_heating_list
                     .iter()
                     .max_by(|a, b| a.total_cmp(b).reverse())
-                    .unwrap()
+                    .unwrap_or(&ach_cooling)
                     .min(ach_cooling);
             }
 
@@ -4169,10 +4169,10 @@ fn energy_supply_from_input(
                 Some(tariff_data) => Arc::unwrap_or_clone(tariff_data),
                 None => {
                     let tariff_path = tariff_file_path.ok_or(BuildError::TariffDataNotProvided)?;
-                    let tariff_file = Box::new(BufReader::new(
-                        File::open(tariff_path)
-                            .expect("Provided tariff file at provided path was not found"),
-                    ));
+                    let tariff_file =
+                        Box::new(BufReader::new(File::open(tariff_path).map_err(|_| {
+                            anyhow!("Provided tariff file at provided path was not found")
+                        })?));
                     let prices = TariffData::load_data_from_file(tariff_file)?;
 
                     TariffData::new(
@@ -5002,17 +5002,20 @@ fn building_element_from_input(
 fn set_up_energy_supply_unmet_demand_zones(
     unmet_demand_supply: Arc<RwLock<EnergySupply>>,
     zones: &[ArcStr],
-) -> IndexMap<ArcStr, Arc<EnergySupplyConnection>> {
+) -> anyhow::Result<IndexMap<ArcStr, Arc<EnergySupplyConnection>>> {
     let mut energy_supplies: IndexMap<ArcStr, Arc<EnergySupplyConnection>> = Default::default();
 
     for name in zones {
         energy_supplies.insert(
             name.into(),
-            Arc::new(EnergySupply::connection(unmet_demand_supply.clone(), name.as_str()).unwrap()),
+            Arc::new(EnergySupply::connection(
+                unmet_demand_supply.clone(),
+                name.as_str(),
+            )?),
         );
     }
 
-    energy_supplies
+    Ok(energy_supplies)
 }
 
 fn apply_appliance_gains_from_input(
@@ -6649,9 +6652,8 @@ fn hot_water_source_from_input(
                             })?
                             .clone();
 
-                        let positioned_heat_source = &heat_sources.get(heat_source_name);
+                        let positioned_heat_source = heat_sources.get(heat_source_name).ok_or_else(|| anyhow!("Heat source '{heat_source_name}' was not listed in the positioned heat sources when building the corpus - they appear to have got out of sync."))?;
                         let immersion_heater = positioned_heat_source
-                            .unwrap()
                             .heat_source
                             .lock()
                             .as_immersion_heater();
@@ -6669,10 +6671,10 @@ fn hot_water_source_from_input(
                                 heat_source_name.clone(),
                                 control_max,
                             );
-                            energy_supply
-                                .write()
-                                .connect_diverter(pv_diverter.clone(), diverter_name.clone().into())
-                                .unwrap();
+                            energy_supply.write().connect_diverter(
+                                pv_diverter.clone(),
+                                diverter_name.clone().into(),
+                            )?;
                             diverters.push(pv_diverter);
                         }
                     }
@@ -7098,7 +7100,7 @@ fn space_heat_systems_from_input(
                             })?.clone();
                             let energy_supply_conn_name = system_name.clone();
                             energy_conn_names_for_systems.insert(system_name.clone(), energy_supply_conn_name.clone());
-                            let energy_supply_conn = EnergySupply::connection(energy_supply, energy_supply_conn_name.as_ref()).unwrap();
+                            let energy_supply_conn = EnergySupply::connection(energy_supply, energy_supply_conn_name.as_ref())?;
 
                             let control = controls.get_with_string(control).ok_or_else(|| {
                                 BuildError::BadControlReference(control.to_string())
@@ -7127,7 +7129,7 @@ fn space_heat_systems_from_input(
                             })?.clone();
                             let energy_supply_conn_name = system_name.clone();
                             energy_conn_names_for_systems.insert(system_name.clone(), energy_supply_conn_name.clone());
-                            let energy_supply_conn = EnergySupply::connection(energy_supply, energy_supply_conn_name.as_ref()).unwrap();
+                            let energy_supply_conn = EnergySupply::connection(energy_supply, energy_supply_conn_name.as_ref())?;
 
                             let zone = zones.get(&zone).ok_or_else(|| {
                                 BuildError::BadZoneReference(zone.to_string())
@@ -7281,16 +7283,13 @@ fn space_heat_systems_from_input(
                                 heat_battery_names_for_space_heat_systems.entry(system_name.clone()).or_default().push(heat_source_name.clone());
                             }
 
-                            let energy_supply_fc_conn = if energy_supply.is_none() {
-                                None
-                            } else {
-                                let energy_supply_name = energy_supply.clone().unwrap();
-                                let energy_supply = energy_supplies.get(&energy_supply_name).ok_or_else(|| {
-                                    BuildError::BadEnergySupplyReference(energy_supply_name.to_string())
+                            let energy_supply_fc_conn = energy_supply.as_ref().map(|energy_supply| {
+                                let energy_supply = energy_supplies.get(energy_supply).ok_or_else(|| {
+                                    BuildError::BadEnergySupplyReference(energy_supply.to_string())
                                 })?.clone();
                                 let energy_supply_fc_conn_name: ArcStr = format!("FC_fan {system_name}").into();
-                                Some(Arc::new(EnergySupply::connection(energy_supply, energy_supply_fc_conn_name.as_ref()).unwrap()))
-                            };
+                                anyhow::Ok(Arc::new(EnergySupply::connection(energy_supply, energy_supply_fc_conn_name.as_ref())?))
+                            }).transpose()?;
 
                             let space_heater = Emitters::new(
                                 *thermal_mass,
@@ -7462,7 +7461,7 @@ fn space_cool_systems_from_input(
                 .clone();
             let energy_supply_conn_name: ArcStr = system_name.into();
             let energy_supply_conn =
-                EnergySupply::connection(energy_supply, energy_supply_conn_name.as_ref()).unwrap();
+                EnergySupply::connection(energy_supply, energy_supply_conn_name.as_ref())?;
             let control: Option<ControlSetPoint> = controls
                 .get_with_string(control)
                 .ok_or_else(|| BuildError::BadControlReference(control.to_string()))?
@@ -7574,7 +7573,7 @@ fn on_site_generation_from_input(
                     .get(energy_supply)
                     .ok_or_else(|| BuildError::BadEnergySupplyReference(energy_supply.to_string()))?
                     .clone();
-                let energy_supply_conn = EnergySupply::connection(energy_supply, name).unwrap();
+                let energy_supply_conn = EnergySupply::connection(energy_supply, name)?;
                 let inverter = Inverter::new(
                     energy_supply_conn,
                     simulation_time_iterator.step_in_hours(),

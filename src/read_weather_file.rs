@@ -47,7 +47,7 @@ pub fn epw_weather_data_to_external_conditions(
     let mut longitude: Option<f64> = None;
 
     for (i, result) in reader.records().enumerate() {
-        let record: csv::StringRecord = result.unwrap();
+        let record: csv::StringRecord = result.map_err(|_| i)?;
         if i == 0 {
             latitude.replace(
                 record

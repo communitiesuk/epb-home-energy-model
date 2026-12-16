@@ -837,7 +837,7 @@ pub mod solve_ivp {
         [100. * h0, h1, interval_length, max_step]
             .into_iter()
             .min_by(|a, b| a.total_cmp(b))
-            .unwrap()
+            .unwrap() // fine as there are always four elements here
     }
 
     // functional equivalent of the common norm function inside scipy.integrate ivp library

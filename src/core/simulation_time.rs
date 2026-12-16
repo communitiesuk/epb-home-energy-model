@@ -178,7 +178,7 @@ impl Timestep {
     }
 
     pub fn current_month_start_end_hours(&self) -> (u32, u32) {
-        let month_idx = self.current_month().unwrap() as usize;
+        let month_idx = self.current_month().unwrap() as usize; // this should be fine so long as simulation is no longer than one year
         (
             MONTH_START_END_HOURS[month_idx],
             MONTH_START_END_HOURS[month_idx + 1],

@@ -982,7 +982,7 @@ pub(crate) trait HeatTransferOtherSideGround: HeatTransferOtherSide {
                         } => h_pe_v(*depth, *edge_thermal_resistance),
                     })
                     .min_by(|a, b| a.total_cmp(b))
-                    .expect("Edge insulation should not be empty")
+                    .expect("Edge insulation should not be empty") // have signalled that this should be prevented as a possibility in the schema, therefore we would be able to keep this as a panic
             };
 
             let internal_temp_variation = || -> f64 {

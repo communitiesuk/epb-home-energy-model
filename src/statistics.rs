@@ -5,7 +5,7 @@ use interp::{interp, InterpMode};
 pub fn percentile(mut numbers: Vec<f64>, percentile: usize) -> f64 {
     // use implementation from rust test::stats (currently unstable)
     // https://github.com/rust-lang/rust/blob/main/library/test/src/stats.rs#L258-L280
-    numbers.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    numbers.sort_by(|a, b| a.total_cmp(b));
     let sorted_samples = numbers;
     if sorted_samples.len() == 1 {
         return sorted_samples[0];

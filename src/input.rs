@@ -1437,7 +1437,7 @@ pub(crate) fn validate_power_limit_export_requires_export_capable(
 // in the input examples, so keeping them separate for the time being
 // (It's also hard to see some of these as types of fuel)
 // We expect to reach more clarity when the input specification is finalised.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize_enum_str, Eq, Hash, PartialEq, Serialize_enum_str)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(rename_all = "snake_case")]
 pub enum FuelType {
@@ -1484,16 +1484,6 @@ impl FuelType {
 impl From<&EnergySupplyDetails> for FuelType {
     fn from(value: &EnergySupplyDetails) -> Self {
         value.fuel
-    }
-}
-
-impl Display for FuelType {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}",
-            serde_json::to_value(self).unwrap().as_str().unwrap()
-        )
     }
 }
 

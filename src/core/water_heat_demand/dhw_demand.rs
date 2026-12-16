@@ -220,7 +220,7 @@ impl DomesticHotWaterDemand {
                 continue;
             }
 
-            for data in hw_pipework_inputs.get(hws_name).unwrap() {
+            for data in &hw_pipework_inputs[hws_name] {
                 let pipework =
                     input_to_water_distribution_pipework(data, total_number_tapping_points);
                 let entry = hot_water_distribution_pipework.get_mut(hws_name).unwrap();
@@ -235,13 +235,12 @@ impl DomesticHotWaterDemand {
                 .map(|name| {
                     let energy_supply = energy_supplies
                         .get("_unmet_demand")
-                        .expect("_unmmet_demand energy supply expected");
+                        .expect("_unmet_demand energy supply was expected to have been set up");
                     let energy_suppy_conn_unmet_demand =
-                        EnergySupply::connection(energy_supply.clone(), name)
-                            .expect("_unmmet_demand energy supply connection expected");
-                    (name.clone(), energy_suppy_conn_unmet_demand)
+                        EnergySupply::connection(energy_supply.clone(), name)?;
+                    anyhow::Ok((name.clone(), energy_suppy_conn_unmet_demand))
                 })
-                .collect();
+                .collect::<Result<_, _>>()?;
 
         let source_supplying_outlet = Self::init_outlet_to_source_mapping(
             showers_input,
@@ -597,15 +596,17 @@ impl DomesticHotWaterDemand {
                 }
 
                 // If event demand cannot be met, skip to the next one
-                if hw_demand_i.is_none() {
+                let hw_demand_i = if let Some(hw_demand_i) = hw_demand_i {
+                    hw_demand_i
+                } else {
                     continue;
-                }
+                };
 
                 let event_result = WaterEventResult {
                     event_result_type: event.event_type.into(),
                     temperature_warm: event.temperature,
                     volume_warm: hw_demand_target_i,
-                    volume_hot: hw_demand_i.unwrap(),
+                    volume_hot: hw_demand_i,
                     event_duration: event_duration_i,
                 };
 

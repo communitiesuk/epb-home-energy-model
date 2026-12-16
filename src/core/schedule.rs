@@ -178,7 +178,7 @@ pub fn expand_events(
         if starting_timestep < total_timesteps {
             let event_with_type_name =
                 TypedScheduleEvent::from_simple_event(event, name.to_string(), event_type)?;
-            let existing_event = schedule.get_mut(starting_timestep).unwrap();
+            let existing_event = schedule.get_mut(starting_timestep).and_then(Option::as_mut);
             match existing_event {
                 Some(events) => {
                     // Insert the event into the correct position to maintain order by 'start' time
