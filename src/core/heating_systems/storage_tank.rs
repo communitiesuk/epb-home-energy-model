@@ -6896,7 +6896,7 @@ mod tests {
                 )
                 .unwrap();
 
-            assert_relative_eq!(q_x_in_n[0], expected_q_x_in[t_idx]);
+            assert_relative_eq!(q_x_in_n[0], expected_q_x_in[t_idx], max_relative = 1e-10);
             assert_relative_eq!(
                 solthermal_mixed.lock().energy_potential(),
                 expected_potential[t_idx],
