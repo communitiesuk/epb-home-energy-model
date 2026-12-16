@@ -1,6 +1,6 @@
 ,zone 1: total solar gains,zone 1: total internal gains,zone 1: total heating or cooling system gains,zone 1: total thermal_bridges,zone 1: total infiltration_ventilation,zone 1: total fabric_ext_air_convective,zone 1: total fabric_ext_air_radiative,zone 1: total fabric_ext_sol,zone 1: total fabric_ext_sky,zone 1: total opaque_fabric_ext,zone 1: total transparent_fabric_ext,zone 1: total ground_fabric_ext,zone 1: total ZTC_fabric_ext,zone 1: total ZTU_fabric_ext
 ,[kWh],[kWh],[kWh],[kWh],[kWh],[kWh],[kWh],[kWh],[kWh],[kWh],[kWh],[kWh],[kWh],[kWh]
-,0.0,5.491413654,12.14505,0.0,-3.621677658,18.21203482,3.807742876,0.0,-31.258656,-5.954791099,-3.101228902,-0.1828583035,0.0,0.0
+,0.0,5.554256821,12.09932022,0.0,-3.622709033,18.21102779,3.807534454,0.0,-31.258656,-5.955328819,-3.101906474,-0.1828584611,0.0,0.0
 ""
 Timestep,zone 1: solar gains,zone 1: internal gains,zone 1: heating or cooling system gains,zone 1: thermal_bridges,zone 1: infiltration_ventilation,zone 1: fabric_ext_air_convective,zone 1: fabric_ext_air_radiative,zone 1: fabric_ext_sol,zone 1: fabric_ext_sky,zone 1: opaque_fabric_ext,zone 1: transparent_fabric_ext,zone 1: ground_fabric_ext,zone 1: ZTC_fabric_ext,zone 1: ZTU_fabric_ext
 index,[W],[W],[W],[W],[W],[W],[W],[W],[W],[W],[W],[W],[W],[W]
@@ -11,5 +11,5 @@ index,[W],[W],[W],[W],[W],[W],[W],[W],[W],[W],[W],[W],[W],[W]
 3,0.0,465.8012906,2896.37259,0.0,-488.2094208,2280.975968,476.8917422,0.0,-3907.332,-722.110165,-404.5052511,-22.84887382,0.0,0.0
 4,0.0,838.5583263,1532.560213,0.0,-481.0938351,2277.419077,476.1571601,0.0,-3907.332,-741.3213979,-389.5773064,-22.85705885,0.0,0.0
 5,0.0,496.5792196,1715.622305,0.0,-475.3916567,2269.709823,474.5633266,0.0,-3907.332,-754.0337197,-386.1584965,-22.86663456,0.0,0.0
-6,0.0,1334.25736,686.4383477,0.0,-435.4133904,2323.58971,485.7186624,0.0,-3907.332,-704.4553142,-370.6910556,-22.87725744,0.0,0.0
-7,0.0,674.1715882,1167.280289,0.0,-400.5956846,2363.155664,493.9111669,0.0,-3907.332,-672.378137,-354.9984113,-22.88862124,0.0,0.0
+6,0.0,1365.564554,686.4383477,0.0,-436.4460978,2322.666289,485.5275265,0.0,-3907.332,-704.7524075,-371.5084595,-22.87731744,0.0,0.0
+7,0.0,705.7075617,1121.550502,0.0,-400.5943523,2363.072057,493.8938806,0.0,-3907.332,-672.6187641,-354.8585796,-22.88871882,0.0,0.0

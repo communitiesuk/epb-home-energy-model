@@ -1,13 +1,12 @@
 // This module provides structs to model time controls
 
-use crate::core::external_conditions::ExternalConditions;
 use crate::core::schedule::validate_schedule_length;
 use crate::core::simulation_time::{SimulationTimeIterator, Timestep, HOURS_IN_DAY};
 use crate::core::units::{HOURS_PER_DAY, WATTS_PER_KILOWATT};
 use crate::input::{
     ControlCombination, ControlCombinationOperation, ControlCombinations, ControlLogicType,
     ExternalSensor, ExternalSensorCorrelation, HeatSourceControlType, SetpointBoundsInput,
-    SmartApplianceBattery, MAIN_REFERENCE,
+    SetpointChangeDirection, SmartApplianceBattery, MAIN_REFERENCE,
 };
 use accurate::{sum::Sum2, traits::*};
 use anyhow::{anyhow, bail};
@@ -16,6 +15,7 @@ use arcstr::ArcStr;
 use atomic_float::AtomicF64;
 use bounded_vec_deque::BoundedVecDeque;
 use delegate::delegate;
+use educe::Educe;
 use indexmap::IndexMap;
 use itertools::Itertools;
 use parking_lot::RwLock;
@@ -81,6 +81,18 @@ impl From<Control> for Option<TimeControl> {
             #[cfg(test)]
             Control::Mock(_) => None,
         }
+    }
+}
+
+impl From<SetpointTimeControl> for TimeControl {
+    fn from(control: SetpointTimeControl) -> Self {
+        TimeControl::Setpoint(Arc::new(control))
+    }
+}
+
+impl From<OnOffTimeControl> for TimeControl {
+    fn from(control: OnOffTimeControl) -> Self {
+        TimeControl::OnOff(Arc::new(control))
     }
 }
 
@@ -178,9 +190,9 @@ impl From<Control> for Option<SetpointOrCombinationControl> {
     }
 }
 
-use crate::compare_floats::{max_of_2, min_of_2};
+use crate::compare_floats::min_of_2;
 use crate::core::energy_supply::energy_supply::EnergySupply;
-use crate::corpus::ObscureErrorReporter;
+use crate::corpus::{ExternalAirTempWithOffsetFn, ObscureErrorReporter};
 
 #[derive(Clone, Debug)]
 pub(crate) enum ControlSetPoint {
@@ -203,6 +215,7 @@ impl ControlSetPoint {
             pub(crate) fn in_required_period(&self, timestep: Timestep) -> Option<bool>;
             pub(crate) fn is_on(&self, timestep: Timestep) -> bool;
             pub(crate) fn setpnt(&self, timestep: Timestep) -> Option<f64>;
+            pub(crate) fn setpnt_required(&self, timestep: Timestep) -> Option<f64>;
         }
     }
 }
@@ -238,6 +251,13 @@ impl From<SetpointOrCombinationControl> for ControlSetPoint {
                 ControlSetPoint::CombinationTime(control)
             }
         }
+    }
+}
+
+#[cfg(test)]
+impl From<CombinationTimeControl> for ControlSetPoint {
+    fn from(control: CombinationTimeControl) -> Self {
+        ControlSetPoint::CombinationTime(Arc::new(control))
     }
 }
 
@@ -301,7 +321,8 @@ impl OnOffTimeControl {
 
 /// An object to model a control that governs electrical charging of a heat storage device
 /// that can respond to signals from the grid, for example when carbon intensity is low
-#[derive(Clone, Debug)]
+#[derive(Clone, Educe)]
+#[educe(Debug)]
 pub(crate) struct ChargeControl {
     logic_type: ControlLogicType,
     charge_time_control: OnOffControl,
@@ -310,7 +331,8 @@ pub(crate) struct ChargeControl {
     charge_level: Vec<Option<f64>>,
     temp_charge_cut: Option<f64>,
     temp_charge_cut_delta: Option<Vec<f64>>,
-    external_conditions: Option<Arc<ExternalConditions>>,
+    #[educe(Debug(ignore))]
+    external_temp_with_offset_fn: Option<ExternalAirTempWithOffsetFn>,
     external_sensor: Option<ExternalSensor>,
     heat_retention_data: Option<ChargeControlHeatRetentionFields>,
     charge_calc_time: f64,
@@ -355,7 +377,7 @@ impl ChargeControl {
         charge_level: Vec<Option<f64>>,
         temp_charge_cut: Option<f64>,
         temp_charge_cut_delta: Option<Vec<f64>>,
-        external_conditions: Option<Arc<ExternalConditions>>,
+        external_temp_with_offset_fn: Option<ExternalAirTempWithOffsetFn>,
         external_sensor: Option<ExternalSensor>,
         charge_calc_time: Option<f64>,
         obscure_error_reporter: ObscureErrorReporter,
@@ -394,10 +416,14 @@ impl ChargeControl {
                     bail!("Hhrsh ChargeControl definition is missing input temp_charge_cut parameters.");
                 }
 
-                if external_conditions.is_none() {
-                    bail!("Hhrsh ChargeControl definition is missing external conditions.");
-                }
-                let external_conditions = external_conditions.as_ref().unwrap(); // we know it exists at this point
+                let external_temp_with_offset_fn =
+                    if let Some(external_temp_with_offset_fn) = &external_temp_with_offset_fn {
+                        external_temp_with_offset_fn.clone()
+                    } else {
+                        bail!(
+                        "Hhrsh ChargeControl definition is missing access to external conditions."
+                    );
+                    };
 
                 // Initialize HHRSH-specific attributes
                 let steps_day = (HOURS_PER_DAY as f64 / simulation_timestep) as usize;
@@ -414,10 +440,12 @@ impl ChargeControl {
                     steps_day,
                 )));
                 for i in 0..steps_day {
-                    future_ext_temp.write().push_back(Some(
-                        external_conditions
-                            .air_temp_with_offset(simulation_time_iterator.current_iteration(), i),
-                    ));
+                    future_ext_temp
+                        .write()
+                        .push_back(Some(external_temp_with_offset_fn(
+                            simulation_time_iterator.current_iteration(),
+                            i,
+                        )));
                 }
                 let energy_to_store = Arc::new(RwLock::new(Some(0.0)));
                 Some(ChargeControlHeatRetentionFields {
@@ -432,10 +460,13 @@ impl ChargeControl {
             }
             ControlLogicType::HeatBattery => {
                 // Heat battery doesn't require temp_charge_cut but needs other parameters
-                if external_conditions.is_none() {
-                    bail!("Heat_battery ChargeControl definition is missing external conditions.");
-                }
-                let external_conditions = external_conditions.as_ref().unwrap(); // we know it exists at this point
+                let external_temp_with_offset_fn = if let Some(external_temp_with_offset_fn) =
+                    &external_temp_with_offset_fn
+                {
+                    external_temp_with_offset_fn.clone()
+                } else {
+                    bail!("Heat_battery ChargeControl definition is missing access to external conditions.");
+                };
 
                 // Initialize heat battery-specific attributes
                 let steps_day = (HOURS_PER_DAY as f64 / simulation_timestep) as usize;
@@ -452,10 +483,12 @@ impl ChargeControl {
                     steps_day,
                 )));
                 for i in 0..steps_day {
-                    future_ext_temp.write().push_back(Some(
-                        external_conditions
-                            .air_temp_with_offset(simulation_time_iterator.current_iteration(), i),
-                    ));
+                    future_ext_temp
+                        .write()
+                        .push_back(Some(external_temp_with_offset_fn(
+                            simulation_time_iterator.current_iteration(),
+                            i,
+                        )));
                 }
                 let energy_to_store = Arc::new(RwLock::new(Some(0.0)));
                 Some(ChargeControlHeatRetentionFields {
@@ -487,7 +520,7 @@ impl ChargeControl {
             charge_level,
             temp_charge_cut,
             temp_charge_cut_delta,
-            external_conditions,
+            external_temp_with_offset_fn,
             external_sensor,
             heat_retention_data,
             charge_calc_time,
@@ -540,12 +573,12 @@ impl ChargeControl {
 
                         // Controls can also be supplemented by an external weather sensor,
                         // which tends to act as a limiting device to prevent the storage heaters from overcharging.
-                        if let (Some(_), Some(external_conditions)) = (
+                        if let (Some(_), Some(external_temp_with_offset_fn)) = (
                             self.external_sensor.as_ref(),
-                            self.external_conditions.as_ref(),
+                            self.external_temp_with_offset_fn.as_ref(),
                         ) {
                             let limit =
-                                self.get_limit_factor(external_conditions.air_temp(simtime));
+                                self.get_limit_factor(external_temp_with_offset_fn(simtime, 0));
                             target_charge_nominal * limit
                         } else {
                             target_charge_nominal
@@ -562,12 +595,12 @@ impl ChargeControl {
                         //
                         // Controls can also be supplemented by an external weather sensor,
                         // which tends to act as a limiting device to prevent the storage heaters from overcharging.
-                        if let (Some(_), Some(external_conditions)) = (
+                        if let (Some(_), Some(external_temp_with_offset_fn)) = (
                             self.external_sensor.as_ref(),
-                            self.external_conditions.as_ref(),
+                            self.external_temp_with_offset_fn.as_ref(),
                         ) {
                             let limit =
-                                self.get_limit_factor(external_conditions.air_temp(simtime));
+                                self.get_limit_factor(external_temp_with_offset_fn(simtime, 0));
                             target_charge_nominal * limit
                         } else {
                             target_charge_nominal
@@ -613,13 +646,13 @@ impl ChargeControl {
             energy_to_store: energy_to_store_atomic,
         } = heat_retention_data;
         demand.write().push_front(Some(energy_demand));
-        if let Some(external_conditions) = self.external_conditions.as_ref() {
-            future_ext_temp.write().push_front(Some(
-                external_conditions.air_temp_with_offset(simtime, *steps_day),
-            ));
+        if let Some(external_temp_with_offset_fn) = self.external_temp_with_offset_fn.as_ref() {
+            future_ext_temp
+                .write()
+                .push_front(Some(external_temp_with_offset_fn(simtime, *steps_day)));
             past_ext_temp
                 .write()
-                .push_front(Some(external_conditions.air_temp(simtime)));
+                .push_front(Some(external_temp_with_offset_fn(simtime, 0)));
         }
 
         let future_hdh =
@@ -633,7 +666,7 @@ impl ChargeControl {
             match (future_hdh, past_hdh) {
                 (None, _) | (_, None) => None,
                 // Can't calculate tomorrow's demand if no past_hdh, so assume zero to store
-                (_, Some(0.)) => Some(0.),
+                (_, Some(x)) if relative_eq!(x, 0., epsilon = 1e-10) => Some(0.),
                 (Some(future_hdh), Some(past_hdh)) => Some(
                     future_hdh / past_hdh
                         * demand
@@ -808,6 +841,10 @@ impl ChargeControlSetPointAdapter {
         self.0
             .is_on(timestep)
             .then(|| self.0.target_charge(timestep, None))
+    }
+
+    pub(crate) fn setpnt_required(&self, timestep: Timestep) -> Option<f64> {
+        self.setpnt(timestep)
     }
 }
 
@@ -1165,6 +1202,7 @@ pub(crate) struct SetpointTimeControl {
     /// how long before heating period the system
     /// should switch on, in hours
     timesteps_advstart: u32,
+    anticipate_setpoint_change: Option<SetpointChangeDirection>,
     #[cfg(test)]
     dummy_setpnt: Option<Option<f64>>,
 }
@@ -1183,6 +1221,8 @@ impl SetpointTimeControl {
     ///                      whether to default to min (False) or max (True)
     /// * `duration_advanced_start` - how long before heating period the system
     ///                               should switch on, in hours
+    /// * `anticipate_setpoint_change` - direction of change in setpoint that advanced start
+    //                                       also anticipates once a setpoint is scheduled, if any
     pub(crate) fn new(
         schedule: Vec<Option<f64>>,
         start_day: u32,
@@ -1190,6 +1230,7 @@ impl SetpointTimeControl {
         setpoint_bounds: Option<SetpointBoundsInput>,
         duration_advanced_start: Option<f64>,
         timestep: f64,
+        anticipate_setpoint_change: Option<SetpointChangeDirection>,
     ) -> Self {
         let duration_advanced_start = duration_advanced_start.unwrap_or(0.0);
         Self {
@@ -1198,6 +1239,7 @@ impl SetpointTimeControl {
             time_series_step, // in Python now part of initialising base class (FloatOrNoneTimeControl > BaseTimeControl)
             setpoint_bounds: setpoint_bounds.into(),
             timesteps_advstart: (duration_advanced_start / timestep).round() as u32,
+            anticipate_setpoint_change,
             #[cfg(test)]
             dummy_setpnt: Default::default(),
         }
@@ -1254,57 +1296,99 @@ impl SetpointTimeControl {
             }
         }
 
+        self.setpnt_for_timestep(timestep, true)
+    }
+
+    /// Return the setpoint the schedule requires for the current timestep.
+    ///
+    /// Unlike setpnt, this excludes advanced start, so it is the setpoint unmet demand is
+    /// measured against: a zone brought to a setpoint ahead of time is not short of it.
+    /// Outside the required period it is None, since the minimum and maximum setpoints then
+    /// apply setbacks rather than a requirement.
+    pub(crate) fn setpnt_required(&self, timestep: Timestep) -> Option<f64> {
+        if self
+            .in_required_period(timestep)
+            .is_none_or(|whether| !whether)
+        {
+            return None;
+        }
+
+        self.setpnt_for_timestep(timestep, false)
+    }
+
+    fn setpnt_for_timestep(&self, timestep: Timestep, look_ahead: bool) -> Option<f64> {
         let schedule_idx = timestep.time_series_idx(self.start_day, self.time_series_step);
 
         let mut setpnt = self.schedule[schedule_idx];
 
-        if setpnt.is_none() {
-            // Look ahead for duration of warmup period and use setpoint from
-            // start of heating period if found
-            for timesteps_ahead in 1..(self.timesteps_advstart + 1) {
+        if look_ahead {
+            // Look ahead for duration of warmup period
+            for timesteps_ahead in 1..(1 + self.timesteps_advstart) {
                 let timesteps_ahead = timesteps_ahead as usize;
                 if self.schedule.len() <= (schedule_idx + timesteps_ahead) {
-                    // Stop looking ahead if we have reached the end of the schedule
                     break;
                 }
-                if let Some(s) = self.schedule[schedule_idx + timesteps_ahead] {
-                    // If heating period starts within duration of warmup period
-                    // from now, use setpoint from start of heating period
-                    setpnt = Some(s);
+
+                let setpnt_ahead = self.schedule[schedule_idx + timesteps_ahead];
+                let setpnt_ahead = if let Some(setpnt_ahead) = setpnt_ahead {
+                    setpnt_ahead
+                } else {
+                    // No setpoint is scheduled then, so there is nothing to anticipate
+                    continue;
+                };
+
+                setpnt = if let Some(setpnt) = setpnt {
+                    match self.anticipate_setpoint_change {
+                        None => {
+                            // Once there is a setpoint, look no further unless a change is anticipated
+                            break;
+                        }
+                        Some(SetpointChangeDirection::Rising) => Some(setpnt.max(setpnt_ahead)),
+                        Some(SetpointChangeDirection::Falling) => Some(setpnt.min(setpnt_ahead)),
+                    }
+                } else {
+                    Some(setpnt_ahead)
                 }
             }
         }
 
-        match (setpnt, self.setpoint_bounds) {
-            // If no setpoint value is in the schedule, use the min/max if set
-            (None, SetpointBounds::NoSetpoints) => None, // Use setpnt None
-            (None, SetpointBounds::MaxOnly { setpoint_max }) => Some(setpoint_max),
-            (None, SetpointBounds::MinOnly { setpoint_min }) => Some(setpoint_min),
-            (
-                None,
+        if let Some(mut setpnt_number) = setpnt {
+            // if there is a maximum limit, take the lower of this and the schedule value
+            if let Some(setpoint_max) = self.setpoint_bounds.setpoint_max() {
+                setpnt_number = setpnt_number.min(setpoint_max);
+                setpnt = Some(setpnt_number);
+            }
+
+            // if there is a minimum limit, take the higher of this and the schedule value
+            if let Some(setpoint_min) = self.setpoint_bounds.setpoint_min() {
+                setpnt_number = setpnt_number.max(setpoint_min);
+                setpnt = Some(setpnt_number);
+            }
+        } else {
+            // if no setpoint value is in the schedule, use the min/max if set
+            match self.setpoint_bounds {
+                SetpointBounds::NoSetpoints => {}
+                SetpointBounds::MaxOnly { setpoint_max } => {
+                    setpnt = Some(setpoint_max);
+                }
+                SetpointBounds::MinOnly { setpoint_min } => {
+                    setpnt = Some(setpoint_min);
+                }
                 SetpointBounds::MinAndMax {
                     setpoint_min,
                     setpoint_max,
                     default_to_max,
-                },
-            ) => match default_to_max {
-                true => Some(setpoint_max),
-                false => Some(setpoint_min),
-            },
-            (Some(s), _) => {
-                let mut setpnt = s;
-
-                if let Some(setpoint_max) = self.setpoint_bounds.setpoint_max() {
-                    // If there is a maximum limit, take the lower of this and the schedule value
-                    setpnt = min_of_2(setpoint_max, setpnt);
+                } => {
+                    if default_to_max {
+                        setpnt = Some(setpoint_max);
+                    } else {
+                        setpnt = Some(setpoint_min);
+                    }
                 }
-                if let Some(setpoint_min) = self.setpoint_bounds.setpoint_min() {
-                    // If there is a minimum limit, take the higher of this and the schedule value
-                    setpnt = max_of_2(setpoint_min, setpnt);
-                }
-                Some(setpnt)
             }
-        }
+        };
+
+        setpnt
     }
 
     /// Return true if control will allow system to run
@@ -1485,13 +1569,7 @@ impl SmartApplianceControl {
         }
     }
 
-    pub(crate) fn add_appliance_demand(
-        &self,
-        t_idx: usize,
-        demand: f64,
-        energy_supply: &str,
-        timestep: Timestep,
-    ) {
+    pub(crate) fn add_appliance_demand(&self, t_idx: usize, demand: f64, energy_supply: &str) {
         // convert demand from appliance usage event to average power over the demand series timestep
         // and add it to the series
         self.ts_power[energy_supply][self.ts_step(t_idx)].fetch_add(
@@ -1507,6 +1585,13 @@ impl SmartApplianceControl {
                 .get_batteries()
                 .expect("Expected batteries for energy supply")
             {
+                // A battery with no usable capacity (e.g. fully degraded by age) can
+                // supply none of this demand, and dividing its predicted charge by a
+                // zero max_capacity below would crash.
+                if !battery.has_usable_capacity() {
+                    continue;
+                }
+
                 // if we expect there will be charge in the battery when this demand occurs, assume
                 // the battery supplies as much of it as possible
                 let idx_24hr = t_idx % self.buffer_length;
@@ -1516,13 +1601,14 @@ impl SmartApplianceControl {
                 let max_discharge =
                     -battery.calculate_max_discharge(state_of_charge / max_capacity) * max_capacity;
 
-                // the maths here follows charge_discharge_battery() in ElectricBattery
-                let discharge_efficiency: f64 = battery.get_discharge_efficiency(timestep);
+                // The predicted charge is energy deliverable at the battery terminals (see
+                // update_demand_buffer), and demand is met at the terminals, so the terminal
+                // energy supplied is deducted as it is, with no efficiency factor
                 let charge_utilised = min_of_2(
                     self.battery_states_of_charge[energy_supply][idx_24hr]
                         .load(Ordering::SeqCst)
                         .max(0.),
-                    max_discharge.min(demand) * discharge_efficiency,
+                    max_discharge.min(demand),
                 );
 
                 // now subtract charge_utilised from the charge stored at every step in the buffer of battery charge.
@@ -1538,8 +1624,8 @@ impl SmartApplianceControl {
         }
     }
 
-    pub(crate) fn update_demand_buffer(&self, simtime: Timestep) -> anyhow::Result<()> {
-        let t_idx = simtime.index;
+    pub(crate) fn update_demand_buffer(&self, timestep: Timestep) -> anyhow::Result<()> {
+        let t_idx = timestep.index;
         let idx_24hr = t_idx % self.buffer_length;
         for (name, supply) in self.energy_supplies.iter() {
             // total up results for this energy supply but exclude demand from appliances
@@ -1565,10 +1651,11 @@ impl SmartApplianceControl {
             let supply = supply.read();
             for battery in supply.get_batteries()? {
                 // TODO (from Python) communicate with charge control
-                let charge = battery.get_state_of_charge() * battery.get_max_capacity();
-                let charge_efficiency = battery.get_charge_efficiency(simtime);
-                self.battery_states_of_charge[name][idx_24hr]
-                    .fetch_add(charge * charge_efficiency, Ordering::SeqCst);
+                self.battery_states_of_charge[name][idx_24hr].fetch_add(
+                    battery.get_energy_stored_accessible(timestep)
+                        * battery.get_discharge_efficiency(),
+                    Ordering::SeqCst,
+                );
             }
         }
 
@@ -1790,13 +1877,18 @@ impl CombinationTimeControl {
     }
 
     /// Evaluate a single control
-    fn evaluate_control_setpnt(&self, control_name: &str, simtime: Timestep) -> SetpointOrBoolean {
+    fn evaluate_control_setpnt(
+        &self,
+        control_name: &str,
+        required: bool,
+        simtime: Timestep,
+    ) -> SetpointOrBoolean {
         let control = &self.controls[control_name];
         match control {
             TimeControl::OnOff(c) => c.is_on(simtime).into(),
             TimeControl::OnOffCostMinimising(c) => c.is_on(simtime).into(),
             TimeControl::Charge(c) => c.is_on(simtime).into(),
-            TimeControl::Setpoint(c) => c.setpnt(simtime).into(),
+            TimeControl::Setpoint(c) => if required { c.setpnt_required(simtime).into() } else { c.setpnt(simtime).into() },
             _ => unreachable!("CombinationTimeControl only combined OnOffTime, Charge, OnOffMinimisingTime or SetpointTime controls"),
         }
     }
@@ -1805,8 +1897,11 @@ impl CombinationTimeControl {
     fn evaluate_combination_setpnt(
         &self,
         combination_name: &str,
+        required: Option<bool>,
         simtime: Timestep,
     ) -> anyhow::Result<SetpointOrBoolean> {
+        let required = required.unwrap_or(false);
+
         let combination = &self.combinations[combination_name];
         let ControlCombination {
             operation,
@@ -1820,7 +1915,7 @@ impl CombinationTimeControl {
             .iter()
             .map(|control_name| {
                 Ok(if self.combinations.contains_key(control_name) {
-                    self.evaluate_combination_setpnt(control_name, simtime)?
+                    self.evaluate_combination_setpnt(control_name, required.into(), simtime)?
                 } else {
                     // Track the types of controls for logic enforcement
                     match &self.controls.get(control_name).ok_or_else(|| anyhow!("Control '{control_name}' not found"))? {
@@ -1834,7 +1929,7 @@ impl CombinationTimeControl {
                         }
                         _ => unreachable!("CombinationTimeControl only combined OnOffTime, Charge, OnOffMinimisingTime or SetpointTime controls"),
                     }
-                    self.evaluate_control_setpnt(control_name, simtime)
+                    self.evaluate_control_setpnt(control_name, required, simtime)
                 })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
@@ -1856,10 +1951,10 @@ impl CombinationTimeControl {
             ) {
                 (true, true) => {
                     if matches!(operation, ControlCombinationOperation::And) {
-                        let setpnt_value = results
+                        let setpnt_value: Vec<Option<f64>> = results
                             .iter()
                             .filter_map(|x| {
-                                if let SetpointOrBoolean::Setpoint(Some(t)) = x {
+                                if let SetpointOrBoolean::Setpoint(t) = x {
                                     Some(*t)
                                 } else {
                                     None
@@ -1876,11 +1971,11 @@ impl CombinationTimeControl {
                                 }
                             })
                             .collect_vec();
-                        if setpnt_value.len() > 1 {
-                            bail!("Only one numerical value allowed in AND operation")
+                        if setpnt_value.len() != 1 {
+                            bail!("Exactly one setpoint required in AND operation involving setpoint control")
                         }
                         SetpointOrBoolean::Setpoint(if bool_value.into_iter().all(|x| *x) {
-                            Some(*setpnt_value.first().ok_or_else(|| anyhow!("No setpoint values available when performing combination of controls"))?)
+                            *setpnt_value.first().ok_or_else(|| anyhow!("No setpoint values available when performing combination of controls"))?
                         } else {
                             None
                         })
@@ -1893,7 +1988,35 @@ impl CombinationTimeControl {
                 (true, false) => {
                     bail!("OnOff + OnOff combination is not applicable for setpnt() operation")
                 }
+                (false, false) => bail!("No OnOff or Setpoint in in_req_period()"),
                 (false, true) => {
+                    if required
+                        && matches!(
+                            operation,
+                            ControlCombinationOperation::Max
+                                | ControlCombinationOperation::Min
+                                | ControlCombinationOperation::Mean
+                        )
+                    {
+                        // A member outside its required period requires no setpoint, so there is no
+                        // requirement if no member requires one. Where only some do, the members have
+                        // different required periods, and the setpoint they aim at may come from advanced
+                        // start or a setback on a member that requires none, so such a combination is
+                        // refused rather than given a requirement it does not aim at
+                        if results
+                            .iter()
+                            .all(|r| matches!(r, SetpointOrBoolean::Setpoint(None)))
+                        {
+                            return Ok(SetpointOrBoolean::Setpoint(None));
+                        }
+                        if results
+                            .iter()
+                            .any(|r| matches!(r, SetpointOrBoolean::Setpoint(None)))
+                        {
+                            bail!("Setpoint controls combined by {operation} in {combination_name} have different required periods. Combine their schedules into a single setpoint control instead");
+                        }
+                    }
+
                     // Apply operations for Setpoint + Setpoint combinations based on the operation
                     match operation {
                         ControlCombinationOperation::Max => {
@@ -1941,7 +2064,6 @@ impl CombinationTimeControl {
                         }
                     }
                 }
-                _ => bail!("Invalid combination of controls encountered"),
             },
         )
     }
@@ -2024,7 +2146,19 @@ impl CombinationTimeControl {
     }
 
     pub(crate) fn setpnt(&self, timestep: Timestep) -> Option<f64> {
-        self.evaluate_combination_setpnt("main", timestep)
+        self.evaluate_combination_setpnt("main", false.into(), timestep)
+            .ok()
+            .and_then(|x| {
+                if let SetpointOrBoolean::Setpoint(Some(x)) = x {
+                    Some(x)
+                } else {
+                    None
+                }
+            })
+    }
+
+    pub(crate) fn setpnt_required(&self, timestep: Timestep) -> Option<f64> {
+        self.evaluate_combination_setpnt("main", true.into(), timestep)
             .ok()
             .and_then(|x| {
                 if let SetpointOrBoolean::Setpoint(Some(x)) = x {
@@ -2092,6 +2226,10 @@ impl MockControl {
     pub(crate) fn setpnt(&self, _timestep: Timestep) -> Option<f64> {
         self.canned_setpnt
     }
+
+    pub(crate) fn setpnt_required(&self, timestep: Timestep) -> Option<f64> {
+        self.setpnt(timestep)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2150,8 +2288,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::external_conditions::DaylightSavingsConfig;
+    use crate::core::external_conditions::{DaylightSavingsConfig, ExternalConditions};
     use crate::core::simulation_time::{SimulationTime, SimulationTimeIterator};
+    use crate::corpus::external_air_temp_with_offset_fn;
     use rstest::*;
     use serde_json::json;
 
@@ -2235,7 +2374,9 @@ mod tests {
 
     mod test_setpoint_time_control {
         use super::*;
+        use ordered_float::OrderedFloat;
         use pretty_assertions::assert_eq;
+        use std::collections::HashMap;
 
         #[fixture]
         fn simulation_time_iterator() -> SimulationTimeIterator {
@@ -2267,6 +2408,7 @@ mod tests {
                 setpoint_bounds,
                 duration_advanced_start,
                 1., // simulation_time.step_in_hours()
+                None,
             )
         }
 
@@ -2521,6 +2663,26 @@ mod tests {
                     "incorrect schedule returned for control with advanced start and min and max set, iteration {}",
                     t_it.index + 1
                 );
+
+                // The required setpoint excludes advanced start, and is None outside the
+                // required period, where the min and max apply setbacks
+                assert_eq!(
+                    time_control_advstart.setpnt_required(t_it),
+                    default_schedule()[t_it.index]
+                );
+                assert_eq!(
+                    time_control_advstart_min_max.setpnt_required(t_it),
+                    [
+                        Some(21.0),
+                        None,
+                        None,
+                        Some(21.0),
+                        None,
+                        Some(21.0),
+                        Some(24.0),
+                        Some(16.0)
+                    ][t_it.index]
+                );
             }
         }
 
@@ -2540,6 +2702,121 @@ mod tests {
                     .unwrap(),
                 20.
             );
+        }
+
+        #[rstest]
+        /// Test that advanced start anticipates a change in setpoint once one is scheduled
+        ///
+        /// Only in the direction the control anticipates, if any, and across a gap in the
+        /// schedule as well as within a scheduled period. The required setpoint follows the
+        /// schedule throughout.
+        fn test_setpnt_lookahead_within_scheduled_period() {
+            let schedules: HashMap<&'static str, Vec<Option<f64>>> = [
+                (
+                    "rise and fall",
+                    vec![
+                        None,
+                        Some(18.0),
+                        Some(18.0),
+                        Some(18.0),
+                        Some(21.0),
+                        Some(21.0),
+                        Some(19.0),
+                        None,
+                        Some(22.0),
+                        Some(22.0),
+                    ],
+                ),
+                ("rise at start", vec![None, None, Some(18.0), Some(21.0)]),
+            ]
+            .into();
+
+            type Cases = IndexMap<
+                (
+                    &'static str,
+                    OrderedFloat<f64>,
+                    Option<SetpointChangeDirection>,
+                ),
+                Vec<Option<f64>>,
+            >;
+
+            let cases: Cases = [
+                // Moved to the higher setpoint up to two hours before a rise, including one after a
+                // gap in the schedule, but not before a fall
+                (
+                    (
+                        "rise and fall",
+                        OrderedFloat(2.0),
+                        SetpointChangeDirection::Rising.into(),
+                    ),
+                    [18.0, 18.0, 21.0, 21.0, 21.0, 21.0, 22.0, 22.0, 22.0, 22.0]
+                        .map(Some)
+                        .to_vec(),
+                ),
+                // Moved to the lower setpoint up to two hours before a fall, but not before a rise
+                (
+                    (
+                        "rise and fall",
+                        OrderedFloat(2.0),
+                        SetpointChangeDirection::Falling.into(),
+                    ),
+                    [18.0, 18.0, 18.0, 18.0, 19.0, 19.0, 19.0, 22.0, 22.0, 22.0]
+                        .map(Some)
+                        .to_vec(),
+                ),
+                // Without anticipation, moved only ahead of the start of a scheduled period
+                (
+                    ("rise and fall", OrderedFloat(2.0), None),
+                    [18.0, 18.0, 18.0, 18.0, 21.0, 21.0, 19.0, 22.0, 22.0, 22.0]
+                        .map(Some)
+                        .to_vec(),
+                ),
+                // No look-ahead without advanced start
+                (
+                    (
+                        "rise and fall",
+                        OrderedFloat(0.0),
+                        SetpointChangeDirection::Rising.into(),
+                    ),
+                    schedules["rise and fall"].clone(),
+                ),
+                // A rise within two hours is anticipated from before the scheduled period starts
+                (
+                    (
+                        "rise at start",
+                        OrderedFloat(2.0),
+                        SetpointChangeDirection::Rising.into(),
+                    ),
+                    [18.0, 21.0, 21.0, 21.0].map(Some).to_vec(),
+                ),
+                (
+                    ("rise at start", OrderedFloat(2.0), None),
+                    [18.0, 18.0, 18.0, 21.0].map(Some).to_vec(),
+                ),
+            ]
+            .into();
+
+            for ((schedule_name, duration_advanced_start, change), expected) in cases {
+                let schedule = schedules[schedule_name].clone();
+                let simtime = SimulationTime::new(0., schedule.len() as f64, 1.);
+                let control = SetpointTimeControl::new(
+                    schedule.clone(),
+                    0,
+                    1.,
+                    None,
+                    duration_advanced_start.0.into(),
+                    simtime.step,
+                    change,
+                );
+                for (t_idx, t_it) in simtime.iter().enumerate() {
+                    assert_eq!(control.setpnt(t_it), expected[t_idx]);
+                    assert_eq!(control.setpnt_required(t_it), schedule[t_idx]);
+                    assert_eq!(
+                        control.in_required_period(t_it).unwrap(),
+                        schedule[t_idx].is_some()
+                    );
+                }
+            }
         }
 
         #[rstest]
@@ -3022,7 +3299,8 @@ mod tests {
                 false,
                 simulation_time_iterator.step_in_hours(),
                 Arc::new(external_conditions),
-            );
+            )
+            .unwrap();
 
             Arc::new(RwLock::new(
                 EnergySupply::new(
@@ -3110,17 +3388,13 @@ mod tests {
             mut simulation_time_iterator: SimulationTimeIterator,
         ) {
             let iteration = simulation_time_iterator.nth(5).unwrap();
-            smart_appliance_control.add_appliance_demand(
-                iteration.index,
-                100.,
-                "mains elec",
-                iteration,
-            );
+            smart_appliance_control.add_appliance_demand(iteration.index, 100., "mains elec");
             assert_eq!(smart_appliance_control.get_demand(5, "mains elec"), -9950.2);
         }
 
-        #[rstest]
+        // test_add_appliance_demand_depletes_battery_by_terminal_energy and test_add_appliance_demand_no_usable_capacity disproportionately difficult to port as uses mocks
 
+        #[rstest]
         fn test_update_demand_buffer(
             energy_supply: Arc<RwLock<EnergySupply>>,
             simulation_time_iterator: SimulationTimeIterator,
@@ -3165,8 +3439,16 @@ mod tests {
 
         #[rstest]
         fn test_get_demand(smart_appliance_control: SmartApplianceControl) {
-            assert_relative_eq!(smart_appliance_control.get_demand(0, "mains elec"), -0.3);
-            assert_relative_eq!(smart_appliance_control.get_demand(1, "mains elec"), -0.2);
+            assert_relative_eq!(
+                smart_appliance_control.get_demand(0, "mains elec"),
+                -0.3,
+                max_relative = 1e-8
+            );
+            assert_relative_eq!(
+                smart_appliance_control.get_demand(1, "mains elec"),
+                -0.2,
+                max_relative = 1e-8
+            );
         }
 
         #[rstest]
@@ -3189,7 +3471,8 @@ mod tests {
                             FuelType::Electricity,
                             simulation_time_iterator.total_steps(),
                         )
-                        .build(),
+                        .build()
+                        .unwrap(),
                     )),
                 )]),
                 vec!["Clothes_drying".into()],
@@ -3203,7 +3486,9 @@ mod tests {
 
     mod test_charge_control {
         use super::*;
+        use crate::core::external_conditions::ExternalConditions;
         use crate::core::units::Orientation360;
+        use crate::corpus::external_air_temp_with_offset_fn;
         use pretty_assertions::assert_eq;
 
         fn simulation_time() -> SimulationTime {
@@ -3382,7 +3667,8 @@ mod tests {
                 vec![Some(1.0), Some(0.8)],
                 temp_charge_cut,
                 None,
-                external_conditions.map(Arc::new),
+                external_conditions
+                    .map(|ext_cond| external_air_temp_with_offset_fn(Arc::new(ext_cond))),
                 Some(external_sensor()),
                 None,
                 Default::default(),
@@ -3404,7 +3690,9 @@ mod tests {
                 vec![Some(1.0), Some(0.8)],
                 temp_charge_cut,
                 None,
-                external_conditions.map(Arc::new),
+                external_conditions
+                    .map(Arc::new)
+                    .map(external_air_temp_with_offset_fn),
                 Some(external_sensor()),
                 None,
                 Default::default(),
@@ -3763,7 +4051,9 @@ mod tests {
                 vec![Some(1.0), Some(0.8)],
                 Some(15.5),
                 Some(vec![0., 0.]),
-                Some(Arc::new(external_conditions())),
+                Some(external_air_temp_with_offset_fn(Arc::new(
+                    external_conditions(),
+                ))),
                 Some(external_sensor()),
                 None,
                 Default::default(),
@@ -3793,7 +4083,9 @@ mod tests {
                 vec![Some(1.0), Some(0.8)],
                 Some(15.5),
                 None,
-                Some(Arc::new(external_conditions)),
+                Some(external_air_temp_with_offset_fn(Arc::new(
+                    external_conditions,
+                ))),
                 Some(external_sensor()),
                 None,
                 Default::default(),
@@ -3838,7 +4130,9 @@ mod tests {
                 vec![Some(1.0), Some(0.8)],
                 Some(15.5),
                 None,
-                Some(Arc::new(external_conditions)),
+                Some(external_air_temp_with_offset_fn(Arc::new(
+                    external_conditions,
+                ))),
                 Some(external_sensor()),
                 None,
                 Default::default(),
@@ -3929,6 +4223,10 @@ mod tests {
             let setpnt = charge_control.setpnt(timestep);
 
             assert_eq!(setpnt, Some(target_charge));
+
+            let setpnt_required =
+                ChargeControlSetPointAdapter::new(charge_control).setpnt_required(timestep);
+            assert_eq!(setpnt_required, setpnt);
         }
 
         #[rstest]
@@ -3953,12 +4251,75 @@ mod tests {
             assert!(setpnt.is_none());
         }
 
-        // skipping test_adapter_with_range_time_control as we don't have the adapter in Rust
+        #[rstest]
+        /// Test that the adapter integrates correctly with RangeTimeControl.
+        ///
+        /// Uses a HEAT_BATTERY ChargeControl with a known boolean schedule
+        /// so expected setpoint values can be computed by hand.
+        /// HEAT_BATTERY target_charge returns 1 when the schedule is on
+        /// and 0 when off (binary), and the charge_level is set to 0.8
+        /// for each day.  When on: target_charge_nominal = 0.8 (truthy)
+        /// so target_charge = 1.  When off: target_charge_nominal = 0.0
+        /// (falsy) so target_charge = 0.
+        fn test_adapter_with_range_time_control() {
+            let simtime = SimulationTime::new(0., 8., 1.);
+            let schedule = [true, true, true, true, false, false, false, false];
+
+            let charge_ctrl = ChargeControl::new(
+                ControlLogicType::HeatBattery,
+                schedule.to_vec(),
+                &simtime.iter(),
+                0,
+                1.,
+                vec![Some(0.8); 2],
+                None,
+                None,
+                Some(Arc::new(|_, _| 16.0)),
+                None,
+                None,
+                Default::default(),
+            )
+            .unwrap();
+
+            let adapter = ChargeControlSetPointAdapter::new(charge_ctrl);
+
+            // Use the adapter as the upper bound, with a fixed lower bound of 0.0
+            let range_ctrl = RangeTimeControl::new(
+                [0.0; 8].map(Some).to_vec(),
+                ControlSetPoint::Charge(adapter),
+                simtime.step,
+                0,
+                1.,
+                None,
+            )
+            .unwrap();
+
+            let expected_upper = [
+                Some(1.0),
+                Some(1.0),
+                Some(1.0),
+                Some(1.0),
+                None,
+                None,
+                None,
+                None,
+            ];
+            let expected_lower = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0].map(Some);
+
+            for (t_idx, t_it) in simtime.iter().enumerate() {
+                let (lower, upper) = range_ctrl.setpnt(t_it);
+                assert_eq!(lower, expected_lower[t_idx]);
+                assert_eq!(upper, expected_upper[t_idx]);
+            }
+        }
     }
 
     mod test_combination_time_control {
         use super::*;
+        use crate::core::external_conditions::ExternalConditions;
+        use crate::corpus::external_air_temp_with_offset_fn;
         use pretty_assertions::assert_eq;
+        use std::collections::HashMap;
 
         #[fixture]
         fn simulation_time_1() -> SimulationTime {
@@ -4062,7 +4423,9 @@ mod tests {
                 vec![Some(1.0), Some(0.8)],
                 Some(15.5),
                 None,
-                Some(Arc::new(external_conditions)),
+                Some(external_air_temp_with_offset_fn(Arc::new(
+                    external_conditions,
+                ))),
                 Some(external_sensor),
                 None,
                 Default::default(),
@@ -4447,7 +4810,9 @@ mod tests {
 
             for (t_idx, t_it) in simtime.iter().enumerate() {
                 assert_eq!(
-                    control.evaluate_combination_setpnt("main", t_it).unwrap(),
+                    control
+                        .evaluate_combination_setpnt("main", None, t_it)
+                        .unwrap(),
                     [45.0, 47.0, 50.0, 48.0, 48.0, 48.0, 48.0, 48.0][t_idx].into()
                 );
             }
@@ -4461,7 +4826,9 @@ mod tests {
 
             for (t_idx, t_it) in simtime.iter().enumerate() {
                 assert_eq!(
-                    control.evaluate_combination_setpnt("main", t_it).unwrap(),
+                    control
+                        .evaluate_combination_setpnt("main", None, t_it)
+                        .unwrap(),
                     [52.0, 52.0, 52.0, 52.0, 52.0, 52.0, 52.0, 52.0][t_idx].into()
                 );
             }
@@ -4479,7 +4846,9 @@ mod tests {
             // (45+52)/2=48.5, (47+52)/2=49.5, (50+52)/2=51.0, (48+52)/2=50.0
             for (t_idx, t_it) in simtime.iter().enumerate() {
                 assert_eq!(
-                    control.evaluate_combination_setpnt("main", t_it).unwrap(),
+                    control
+                        .evaluate_combination_setpnt("main", None, t_it)
+                        .unwrap(),
                     [48.5, 49.5, 51.0, 50.0, 50.0, 50.0, 50.0, 50.0][t_idx].into()
                 );
             }
@@ -4490,7 +4859,7 @@ mod tests {
             );
 
             assert!(control
-                .evaluate_combination_setpnt("main", simtime.iter().current_iteration())
+                .evaluate_combination_setpnt("main", None, simtime.iter().current_iteration())
                 .is_err());
         }
 
@@ -4503,7 +4872,7 @@ mod tests {
 
             let mut control = combination_control_req.clone();
 
-            // Only one numerical value allowed in AND operation
+            // Exactly one setpoint required in AND operation involving setpoint control
 
             // (cannot port this setup and assertion because the OnOffTimeControl objects
             // in the Python are given a float, which is contra the typing in Python and
@@ -4522,7 +4891,8 @@ mod tests {
                 (
                     "ctrl1".into(),
                     TimeControl::Setpoint(
-                        SetpointTimeControl::new(vec![Some(20.); 8], 0, 1., None, None, 1.).into(),
+                        SetpointTimeControl::new(vec![Some(20.); 8], 0, 1., None, None, 1., None)
+                            .into(),
                     ),
                 ),
                 (
@@ -4532,7 +4902,7 @@ mod tests {
             ]));
 
             assert!(control
-                .evaluate_combination_setpnt("main", simtime.iter().current_iteration())
+                .evaluate_combination_setpnt("main", None, simtime.iter().current_iteration())
                 .is_err());
 
             // Unsupported operation: SupportedOperation.AND
@@ -4557,6 +4927,7 @@ mod tests {
                             None,
                             None,
                             1.,
+                            None,
                         )
                         .into(),
                     ),
@@ -4574,6 +4945,7 @@ mod tests {
                             None,
                             None,
                             1.,
+                            None,
                         )
                         .into(),
                     ),
@@ -4581,7 +4953,7 @@ mod tests {
             ]));
 
             assert!(control
-                .evaluate_combination_setpnt("main", simtime.iter().current_iteration())
+                .evaluate_combination_setpnt("main", None, simtime.iter().current_iteration())
                 .is_err());
 
             // OnOff + OnOff combination is not applicable for setpnt() operation
@@ -4624,7 +4996,7 @@ mod tests {
             ]));
 
             assert!(control
-                .evaluate_combination_setpnt("main", simtime.iter().current_iteration())
+                .evaluate_combination_setpnt("main", None, simtime.iter().current_iteration())
                 .is_err());
         }
 
@@ -4651,6 +5023,300 @@ mod tests {
                     combination_control_setpoint.setpnt(t_it),
                     [None, Some(52.0), None, None, None, None, Some(52.0), None][t_idx]
                 );
+                // None of the setpoint controls held has an advanced start, so the required
+                // setpoint is the same
+                assert_eq!(
+                    combination_control_setpoint.setpnt_required(t_it),
+                    [None, Some(52.0), None, None, None, None, Some(52.0), None][t_idx]
+                );
+            }
+        }
+
+        #[rstest]
+        /// Test that the required setpoint of a combination excludes advanced start
+        ///
+        /// A setpoint control anticipating a rise from 18 to 21 degC at the third timestep, with
+        /// one timestep of advanced start, is combined by MAX with one fixed at 19 degC. The
+        /// combination aims at the raised setpoint a timestep early, but requires only 19 degC
+        /// until the rise is due.
+        fn test_setpnt_required_excludes_advanced_start_of_controls_held() {
+            let simtime = SimulationTime::new(0., 4., 1.);
+
+            let controls: HashMap<&'static str, SetpointTimeControl> = [
+                (
+                    "rising",
+                    SetpointTimeControl::new(
+                        [18.0, 18.0, 21.0, 21.0].map(Some).to_vec(),
+                        0,
+                        1.,
+                        None,
+                        Some(1.),
+                        simtime.step,
+                        SetpointChangeDirection::Rising.into(),
+                    ),
+                ),
+                (
+                    "fixed",
+                    SetpointTimeControl::new(
+                        [19.0, 19.0, 19.0, 19.0].map(Some).to_vec(),
+                        0,
+                        1.,
+                        None,
+                        None,
+                        simtime.step,
+                        None,
+                    ),
+                ),
+            ]
+            .into();
+
+            let combination = CombinationTimeControl::new(
+                serde_json::from_value(
+                    json!({"main": {"operation": "MAX", "controls": ["rising", "fixed"]}}),
+                )
+                .unwrap(),
+                controls
+                    .into_iter()
+                    .map(|(k, v)| (k.into(), TimeControl::Setpoint(Arc::new(v))))
+                    .collect(),
+            )
+            .unwrap();
+
+            for (t_idx, t_it) in simtime.iter().enumerate() {
+                assert_eq!(
+                    combination.setpnt(t_it),
+                    [19.0, 21.0, 21.0, 21.0].map(Some)[t_idx]
+                );
+                assert_eq!(
+                    combination.setpnt_required(t_it),
+                    [19.0, 19.0, 21.0, 21.0].map(Some)[t_idx]
+                );
+            }
+        }
+
+        #[rstest]
+        /// Test the setpoint required where a member requires none
+        ///
+        /// A control at 21 degC is off for the middle two timesteps, with two timesteps of
+        /// advanced start, so it aims at 21 degC throughout but requires nothing while off. With
+        /// every member off, or the setpoint member of an AND off, nothing is required. Under MAX,
+        /// MIN and MEAN alongside a fixed 18 degC control, which requires a setpoint throughout,
+        /// the combination is refused while the first is off, as it is with a member held at a
+        /// 16 degC minimum while off, or one with no setpoint at all.
+        fn test_members_requiring_setpoints_at_different_times() {
+            fn controls_for(simtime: SimulationTime) -> IndexMap<ArcStr, TimeControl> {
+                fn control_with_gap(simtime: SimulationTime) -> SetpointTimeControl {
+                    SetpointTimeControl::new(
+                        vec![Some(21.0), None, None, Some(21.0)],
+                        0,
+                        1.,
+                        None,
+                        Some(2.),
+                        simtime.step,
+                        None,
+                    )
+                }
+
+                [
+                    ("gap", TimeControl::from(control_with_gap(simtime))),
+                    ("gap_other", control_with_gap(simtime).into()),
+                    (
+                        "gap_no_advanced_start",
+                        SetpointTimeControl::new(
+                            vec![Some(21.0), None, None, Some(21.0)],
+                            0,
+                            1.,
+                            None,
+                            None,
+                            simtime.step,
+                            None,
+                        )
+                        .into(),
+                    ),
+                    (
+                        "gap_setback",
+                        SetpointTimeControl::new(
+                            vec![Some(21.0), None, None, Some(21.0)],
+                            0,
+                            1.,
+                            SetpointBoundsInput::MinOnly { setpoint_min: 16.0 }.into(),
+                            None,
+                            simtime.step,
+                            None,
+                        )
+                        .into(),
+                    ),
+                    (
+                        "fixed",
+                        SetpointTimeControl::new(
+                            vec![Some(18.0); 4],
+                            0,
+                            1.,
+                            None,
+                            None,
+                            simtime.step,
+                            None,
+                        )
+                        .into(),
+                    ),
+                    (
+                        "on",
+                        OnOffTimeControl::new([true; 4].map(Some).to_vec(), 0, 1.).into(),
+                    ),
+                ]
+                .into_iter()
+                .map(|(k, v)| (k.into(), v))
+                .collect()
+            }
+
+            // Expected (setpnt, setpnt_required, in_required_period) per timestep
+            let in_gap = [true, false, false, true];
+
+            type Cases = IndexMap<
+                (&'static str, [&'static str; 2]),
+                ([Option<f64>; 4], [Option<f64>; 4], [bool; 4]),
+            >;
+
+            let cases: Cases = [
+                (
+                    ("MAX", ["gap", "gap_other"]),
+                    (
+                        [21.0; 4].map(Some),
+                        [Some(21.0), None, None, Some(21.0)],
+                        in_gap,
+                    ),
+                ),
+                (
+                    ("AND", ["gap", "on"]),
+                    (
+                        [21.0; 4].map(Some),
+                        [Some(21.0), None, None, Some(21.0)],
+                        in_gap,
+                    ),
+                ),
+                (
+                    ("AND", ["gap_no_advanced_start", "on"]),
+                    (
+                        [Some(21.0), None, None, Some(21.0)],
+                        [Some(21.0), None, None, Some(21.0)],
+                        in_gap,
+                    ),
+                ),
+            ]
+            .into();
+
+            for ((operation, members), expected) in cases {
+                let (expected_setpnt, expected_required, expected_in_required_period) = expected;
+                let simtime = SimulationTime::new(0., 4., 1.);
+                let combination = CombinationTimeControl::new(
+                    serde_json::from_value(
+                        json!({"main": {"operation": operation, "controls": members}}),
+                    )
+                    .unwrap(),
+                    controls_for(simtime),
+                )
+                .unwrap();
+
+                for (t_idx, t_it) in simtime.iter().enumerate() {
+                    assert_eq!(combination.setpnt(t_it), expected_setpnt[t_idx]);
+                    assert_eq!(combination.setpnt_required(t_it), expected_required[t_idx]);
+                    assert_eq!(
+                        combination.in_required_period(t_it),
+                        expected_in_required_period[t_idx].into()
+                    );
+                }
+            }
+
+            // Refused while the first member is off; the setpoint aimed at is refused too where
+            // that member has none
+            let cases_refused: IndexMap<(&'static str, [&'static str; 2]), [Option<f64>; 4]> = [
+                (("MAX", ["gap", "fixed"]), [21.0; 4].map(Some)),
+                (("MIN", ["gap", "fixed"]), [18.0; 4].map(Some)),
+                (("MEAN", ["gap", "fixed"]), [19.5; 4].map(Some)), // MEAN of 21 and 18
+                (
+                    ("MIN", ["gap_setback", "fixed"]),
+                    [18.0, 16.0, 16.0, 18.0].map(Some),
+                ),
+                (
+                    ("MAX", ["gap_no_advanced_start", "fixed"]),
+                    [Some(21.0), None, None, Some(21.0)],
+                ),
+            ]
+            .into();
+
+            for ((operation, members), expected_setpnt) in cases_refused {
+                let simtime = SimulationTime::new(0., 4., 1.);
+                let combination = CombinationTimeControl::new(
+                    serde_json::from_value(
+                        json!({"main": {"operation": operation, "controls": members}}),
+                    )
+                    .unwrap(),
+                    controls_for(simtime),
+                )
+                .unwrap();
+
+                for (t_idx, t_it) in simtime.iter().enumerate() {
+                    // we don't expect lack of a value to raise and are already modelling optionality with the Option enum
+                    assert_eq!(combination.setpnt(t_it), expected_setpnt[t_idx]);
+                    if [1, 2].contains(&t_idx) {
+                        assert!(combination.setpnt_required(t_it).is_none());
+                    } else {
+                        assert_eq!(combination.setpnt_required(t_it), expected_setpnt[t_idx]);
+                    }
+                }
+            }
+        }
+
+        #[rstest]
+        /// Test that OR and XOR of setpoints are unsupported whether or not a member has a setpoint
+        ///
+        /// The rules for a member requiring no setpoint apply only to MAX, MIN and MEAN, so OR
+        /// and XOR of a fixed 21 degC control and one never scheduled raise the same error as with
+        /// every member set, for the setpoint aimed at and the one required alike.
+        fn test_member_without_setpoint_in_unsupported_operation() {
+            for operation in ["OR", "XOR"] {
+                let simtime = SimulationTime::new(0., 1., 1.);
+                let combination = CombinationTimeControl::new(
+                    serde_json::from_value(
+                        json!({"main": {"operation": operation, "controls": ["never", "fixed"]}}),
+                    )
+                    .unwrap(),
+                    [
+                        (
+                            "never",
+                            SetpointTimeControl::new(
+                                vec![None],
+                                0,
+                                1.,
+                                None,
+                                None,
+                                simtime.step,
+                                None,
+                            ),
+                        ),
+                        (
+                            "fixed",
+                            SetpointTimeControl::new(
+                                vec![Some(21.0)],
+                                0,
+                                1.,
+                                None,
+                                None,
+                                simtime.step,
+                                None,
+                            ),
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(k, v)| (k.into(), v.into()))
+                    .collect(),
+                )
+                .unwrap();
+
+                let timestep = simtime.iter().next().unwrap();
+
+                assert!(combination.setpnt(timestep).is_none()); // resolving this as None because ideally an invalid combination should be detected on instantiation of the combination control
+                assert!(combination.setpnt_required(timestep).is_none()); // resolving this as None because ideally an invalid combination should be detected on instantiation of the combination control
             }
         }
 
@@ -4747,6 +5413,7 @@ mod tests {
                             None,
                             None,
                             1.,
+                            None,
                         )
                         .into(),
                     ),
@@ -4870,7 +5537,9 @@ mod tests {
             [1.0, 0.8].into_iter().map(Some).collect(),
             Some(15.5),
             None,
-            Some(external_conditions.into()),
+            Some(external_air_temp_with_offset_fn(Arc::new(
+                external_conditions,
+            ))),
             Some(external_sensor),
             None,
             Default::default(),
@@ -4954,6 +5623,7 @@ mod tests {
                         Default::default(),
                         Default::default(),
                         1.,
+                        None,
                     )
                     .into(),
                 ),
@@ -4971,6 +5641,7 @@ mod tests {
                         Default::default(),
                         Default::default(),
                         1.,
+                        None,
                     )
                     .into(),
                 ),
@@ -5036,6 +5707,7 @@ mod tests {
                         Default::default(),
                         Default::default(),
                         1.,
+                        None,
                     )
                     .into(),
                 ),

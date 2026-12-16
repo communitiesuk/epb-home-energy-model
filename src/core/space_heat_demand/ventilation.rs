@@ -15,11 +15,13 @@ use crate::core::units::{
 use crate::corpus::{CompletedVentilationLeaks, Controls, ReportingFlag};
 use crate::input;
 use crate::input::{
-    BuildingElement, CombustionAirSupplySituation, CombustionApplianceType, CombustionFuelType,
-    DuctShape, DuctType, FlueGasExhaustSituation,
+    BackDraughtProtection, BuildingElement, CombustionAirSupplySituation, CombustionApplianceType,
+    CombustionFuelType, DuctShape, DuctType, ExtractFanDiameter, FlueGasExhaustSituation,
     InfiltrationVentilation as InfiltrationVentilationInput, MVHRLocation,
-    MechanicalVentilationDuctwork, SupplyAirFlowRateControlType, SupplyAirTemperatureControlType,
-    TerrainClass, VentilationShieldClass, WindowPart as WindowPartInput, ZoneDictionary,
+    MechVentData as MechVentDataInput, MechanicalVentilation as MechanicalVentilationInput,
+    MechanicalVentilationDuctwork, MechanicalVentilationLeakageWhenStopped,
+    SupplyAirFlowRateControlType, SupplyAirTemperatureControlType, TerrainClass,
+    VentilationShieldClass, WindowPart as WindowPartInput, ZoneDictionary,
 };
 use crate::StringOrNumber;
 use accurate::{sum::Sum2, traits::*};
@@ -35,8 +37,9 @@ use itertools::Itertools;
 use parking_lot::RwLock;
 use serde::Serialize;
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use thiserror::Error;
 
 fn p_a_ref() -> f64 {
@@ -63,16 +66,127 @@ const T_E_REF: f64 = 293.15;
 #[allow(dead_code)]
 const T_0_ABS: f64 = 273.15;
 
+/// Upper pressure difference of the measurements the stopped-fan leakage
+/// coefficients are fitted to (Pa).
+const STOPPED_FAN_FIT_PRESSURE_MAX: f64 = 30.0;
+
+/// Air flow exponent the outward stopped-fan flow is continued at above the fitted
+/// range. BS EN 16798-7:2017 covers no such path, so this follows one of its cases
+/// by analogy: Section B.3.2.2 gives 0,5 for vents, air terminal devices and
+/// windows, and Section B.3.3.14 gives 0,667 for envelope leaks, which Leaks uses.
+/// The purpose-made value is taken because a pressure difference large enough to
+/// leave the fitted range behind holds a back-draught device open, so the path is
+/// an orifice rather than a crack. That reasoning is why the continuation is
+/// outward only: the same pressure seals the device against air coming the other
+/// way, and every measured inward exponent is below this value in any case.
+const STOPPED_FAN_FLOW_EXPONENT_TURBULENT: f64 = 0.5;
+
+/// Power-law coefficients for air flow through a stopped extract fan.
+///
+/// Flow is given by Q = C * |delta_p| ** n, with Q in l/s and delta_p in Pa, and
+/// is fitted separately in each direction.
+#[derive(Clone, Copy, Debug)]
+struct StoppedFanLeakageCoefficients {
+    flow_coeff_outward: f64,
+    flow_exponent_outward: f64,
+    flow_coeff_inward: f64,
+    flow_exponent_inward: f64,
+}
+
+/// Air flow through an intermittent extract fan held stationary, as Q = C |dp| ** n
+/// with Q in l/s and dp in Pa, fitted to measurements over 5-30 Pa in each
+/// direction. Accuracy below 5 Pa is not established by those measurements, and most
+/// time steps fall there.
+///
+/// Fans are keyed on back-draught protection and diameter, and each direction has
+/// its own pair: a back-draught device opens to air leaving the dwelling and seals
+/// against wind pushing air in, so only an undampered fan leaks equally both ways.
+/// The 150 mm values rest on one or two units each and are provisional.
+///
+/// The two diameters are looked up rather than interpolated between. What separates
+/// them is the seal geometry of the devices measured rather than the size of the air
+/// path: the coefficients differ by a factor of 6.07 for the internal damper against
+/// an area ratio of 2.25, and the exponents move in opposite directions with size
+/// depending on flow direction. A fan of any other size takes the nearer of the two.
+static STOPPED_FAN_LEAKAGE_COEFFICIENTS: LazyLock<
+    HashMap<(BackDraughtProtection, ExtractFanDiameter), StoppedFanLeakageCoefficients>,
+> = LazyLock::new(|| {
+    HashMap::from([
+        (
+            (
+                BackDraughtProtection::InternalDamper,
+                ExtractFanDiameter::Diameter100mm,
+            ),
+            StoppedFanLeakageCoefficients {
+                flow_coeff_outward: 0.27,
+                flow_exponent_outward: 0.63,
+                flow_coeff_inward: 0.24,
+                flow_exponent_inward: 0.62,
+            },
+        ),
+        (
+            (
+                BackDraughtProtection::ExternalTerminal,
+                ExtractFanDiameter::Diameter100mm,
+            ),
+            StoppedFanLeakageCoefficients {
+                flow_coeff_outward: 0.69,
+                flow_exponent_outward: 0.92,
+                flow_coeff_inward: 0.25,
+                flow_exponent_inward: 0.61,
+            },
+        ),
+        (
+            (
+                BackDraughtProtection::None,
+                ExtractFanDiameter::Diameter100mm,
+            ),
+            StoppedFanLeakageCoefficients {
+                flow_coeff_outward: 1.88,
+                flow_exponent_outward: 0.56,
+                flow_coeff_inward: 1.88,
+                flow_exponent_inward: 0.56,
+            },
+        ),
+        (
+            (
+                BackDraughtProtection::InternalDamper,
+                ExtractFanDiameter::Diameter150mm,
+            ),
+            StoppedFanLeakageCoefficients {
+                flow_coeff_outward: 1.64,
+                flow_exponent_outward: 0.68,
+                flow_coeff_inward: 1.27,
+                flow_exponent_inward: 0.48,
+            },
+        ),
+        (
+            (
+                BackDraughtProtection::ExternalTerminal,
+                ExtractFanDiameter::Diameter150mm,
+            ),
+            StoppedFanLeakageCoefficients {
+                flow_coeff_outward: 1.69,
+                flow_exponent_outward: 1.04,
+                flow_coeff_inward: 1.01,
+                flow_exponent_inward: 0.57,
+            },
+        ),
+        // Fans without back-draught protection are only made in the smaller size, so no
+        // 150 mm coefficients exist. Input validation rejects that combination.
+    ])
+});
+
 /// Discharge coefficient for windows (BS EN 16798-7:2017 Section B.3.2.1).
-const _C_D_WINDOW: f64 = 0.67;
+const C_D_WINDOW: f64 = 0.67;
 /// Flow exponent for windows (BS EN 16798-7:2017 Section B.3.2.2).
-const _N_W_WINDOW: f64 = 0.5;
+const N_W_WINDOW: f64 = 0.5;
 /// Number of divisions applied to each openable section of a window
 /// (BS EN 16798-7:2017 Annex B.3.3.10). Each section is internally split into
 /// _N_W_DIV + 1 equal-height divisions for the bidirectional flow calculation
 /// (equation 55). The standard treats this as a nationally-set value; the UK
 /// methodology uses the Annex B recommended value of 1.
-const _N_W_DIV: usize = 1;
+const N_W_DIV: usize = 1;
 
 // In Python this is defined in InfiltrationVentilation.calculate_internal_reference_pressure
 const INTERVAL_EXPANSION_LIST: [f64; 9] = [1., 5., 10., 15., 20., 40., 50., 100., 200.];
@@ -714,7 +828,7 @@ impl WindowPart {
         Self {
             a_w_max: max_opening_area,
             z: midheight + ventilation_zone_base_height,
-            divisions: (1..(_N_W_DIV + 2))
+            divisions: (1..(N_W_DIV + 2))
                 .map(|j| {
                     WindowDivision::new(
                         midheight,
@@ -740,7 +854,7 @@ impl WindowPart {
     ///     r_w_arg -- ratio of window opening (0-1).
     fn calculate_flow_coeff(&self, r_w_arg: f64) -> f64 {
         let a_w = self.calculate_open_area(r_w_arg);
-        3600. * _C_D_WINDOW * a_w * (2. / p_a_ref()).powf(_N_W_WINDOW)
+        3600. * C_D_WINDOW * a_w * (2. / p_a_ref()).powf(N_W_WINDOW)
     }
 
     /// Sum positive (entering) and negative (leaving) volume airflows across
@@ -840,8 +954,8 @@ impl WindowDivision {
         division_number: usize,
     ) -> f64 {
         midheight - free_area_height / 2.0
-            + free_area_height / (2 * (_N_W_DIV + 1)) as f64
-            + (free_area_height / (_N_W_DIV + 1) as f64) * (division_number - 1) as f64
+            + free_area_height / (2 * (N_W_DIV + 1)) as f64
+            + (free_area_height / (N_W_DIV + 1) as f64) * (division_number - 1) as f64
     }
 
     ///Airflow through this division from the internal reference pressure (equation 53).
@@ -871,9 +985,9 @@ impl WindowDivision {
             p_z_ref,
         );
 
-        c_w_path / (_N_W_DIV + 1) as f64
+        c_w_path / (N_W_DIV + 1) as f64
             * delta_p_path.signum()
-            * delta_p_path.abs().powf(_N_W_WINDOW)
+            * delta_p_path.abs().powf(N_W_WINDOW)
     }
 }
 
@@ -1350,6 +1464,111 @@ impl CombustionAppliances {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct StoppedFanLeakage {
+    coefficients: StoppedFanLeakageCoefficients,
+    p_a_alt: f64,
+}
+
+impl StoppedFanLeakage {
+    pub fn new(
+        back_draught_protection: BackDraughtProtection,
+        diameter: ExtractFanDiameter,
+        altitude: f64,
+    ) -> anyhow::Result<Self> {
+        let coefficients = *STOPPED_FAN_LEAKAGE_COEFFICIENTS.get(&(back_draught_protection, diameter))
+            .expect("No stopped-fan coefficients for extract fan diameter and back draught protection input combination. This combination was expected to have been caught as invalid.");
+
+        Ok(Self {
+            coefficients,
+            p_a_alt: adjust_air_density_for_altitude(altitude),
+        })
+    }
+
+    /// Calculate the air flow rate through the fan while it is stopped (m3/h)
+    ///
+    ///        Arguments:
+    ///        * `delta_p_path` - pressure difference across the fan (Pa), positive when outside
+    ///                       pressure is the higher and so drives air inward
+    ///        * `fraction_stopped` - fraction of the time step for which the fan is stopped (0-1)
+    ///
+    ///        Returns:
+    ///            Air flow rate through the stopped fan (m3/h), positive inward and negative
+    ///            outward, averaged over the whole time step.
+    fn calculate_volume_flow_rate(&self, delta_p_path: f64, fraction_stopped: f64) -> f64 {
+        let (flow_coeff, flow_exponent) = if delta_p_path >= 0. {
+            let StoppedFanLeakageCoefficients {
+                flow_coeff_inward: flow_coeff,
+                flow_exponent_inward: flow_exponent,
+                ..
+            } = self.coefficients;
+            (flow_coeff, flow_exponent)
+        } else {
+            let StoppedFanLeakageCoefficients {
+                flow_coeff_outward: flow_coeff,
+                flow_exponent_outward: flow_exponent,
+                ..
+            } = self.coefficients;
+            (flow_coeff, flow_exponent)
+        };
+
+        // Above the fitted range the outward flow is continued at the turbulent
+        // exponent rather than the fitted one, anchored at the flow the fit gives at
+        // the limit so that it stays continuous there and still rises with pressure.
+        // Fitting over a narrow band leaves the exponents poorly constrained, and an
+        // outward exponent above 1 grows faster than any passive opening can. Inward
+        // flow keeps its fitted exponent, which the measurements put below the
+        // turbulent value throughout, so it needs no bound.
+        let delta_p_magnitude = delta_p_path.abs();
+        let flow_rate_l_per_s =
+            if delta_p_path < 0.0 && delta_p_magnitude > STOPPED_FAN_FIT_PRESSURE_MAX {
+                flow_coeff
+                    * STOPPED_FAN_FIT_PRESSURE_MAX.powf(flow_exponent)
+                    * (delta_p_magnitude / STOPPED_FAN_FIT_PRESSURE_MAX)
+                        .powf(STOPPED_FAN_FLOW_EXPONENT_TURBULENT)
+            } else {
+                flow_coeff * delta_p_magnitude.powf(flow_exponent)
+            };
+
+        flow_rate_l_per_s.copysign(delta_p_path) * fraction_stopped / LITRES_PER_CUBIC_METRE as f64
+            * SECONDS_PER_HOUR as f64
+    }
+
+    /// Calculate the air mass flow rates in and out through the stopped fan
+    ///
+    ///        Arguments:
+    ///        * `delta_p_path` - pressure difference across the fan (Pa), positive when outside
+    ///                        pressure is the higher and so drives air inward
+    ///        * `fraction_stopped` - fraction of the time step for which the fan is stopped (0-1)
+    ///        * `t_e` - external air temperature (K)
+    ///        * `t_z` - thermal zone air temperature (K)
+    fn calculate_flow_from_internal_p(
+        &self,
+        delta_p_path: f64,
+        fraction_stopped: f64,
+        t_e: f64,
+        t_z: f64,
+    ) -> (f64, f64) {
+        let air_flow = self.calculate_volume_flow_rate(delta_p_path, fraction_stopped);
+
+        let mut qv_in_through_stopped_fan = 0.0;
+        let mut qv_out_through_stopped_fan = 0.0;
+        if air_flow >= 0. {
+            qv_in_through_stopped_fan = air_flow;
+        } else {
+            qv_out_through_stopped_fan = air_flow;
+        }
+
+        convert_to_mass_air_flow_rate(
+            qv_in_through_stopped_fan,
+            qv_out_through_stopped_fan,
+            t_e,
+            t_z,
+            self.p_a_alt,
+        )
+    }
+}
+
 /// An object to represent Mechanical Ventilation
 #[derive(Debug)]
 pub(crate) struct MechanicalVentilation {
@@ -1374,6 +1593,7 @@ pub(crate) struct MechanicalVentilation {
     z_exhaust: Option<f64>,
     qv_oda_req_design: f64,
     p_a_alt: f64,
+    stopped_fan_leakage: Option<StoppedFanLeakage>,
 }
 
 // From table B.4, for residential buildings, default f_ctrl = 1
@@ -1434,6 +1654,7 @@ impl MechanicalVentilation {
         mvhr_location: Option<MVHRLocation>,
         mvhr_ductwork: Option<Vec<Ductwork>>,
         ventilation_zone_height: Option<f64>,
+        stopped_fan_leakage: Option<StoppedFanLeakage>,
     ) -> anyhow::Result<Self> {
         let (z_intake, z_exhaust) = match vent_data {
             MechVentData::Mvhr {
@@ -1491,6 +1712,7 @@ impl MechanicalVentilation {
                 design_outdoor_air_flow_rate,
             ),
             p_a_alt: adjust_air_density_for_altitude(altitude),
+            stopped_fan_leakage,
         })
     }
 
@@ -1557,8 +1779,133 @@ impl MechanicalVentilation {
         }
     }
 
+    /// Calculate the pressure difference across the extract point of the system (Pa)
+    ///
+    ///        Arguments:
+    ///        * `u_site` - wind velocity at zone level (m/s)
+    ///        * `wind_direction` - direction wind is blowing from, in clockwise degrees from North
+    ///        * `f_cross` - boolean, dependent on if cross ventilation is possible or not
+    ///        * `shield_class` - indicates exposure to wind
+    ///        * `t_z` - thermal zone temperature (K)
+    ///        * `t_e` - external air temperature (K)
+    ///        * `p_z_ref` - internal reference pressure (Pa)
+    fn pressure_difference_exhaust(
+        &self,
+        u_site: f64,
+        wind_direction: Orientation360,
+        f_cross: bool,
+        shield_class: VentilationShieldClass,
+        t_z: f64,
+        t_e: f64,
+        p_z_ref: f64,
+    ) -> anyhow::Result<f64> {
+        let panic_message = "pressure_difference_exhaust only expected to be called for MVHR, Intermittent MEV, Centralised Continuous MEV, or Decentralised Continuous MEV";
+
+        let (orientation_exhaust, pitch_exhaust, h_path_exhaust) = match &self.vent_data {
+            MechVentData::IntermittentMev {
+                orientation_exhaust,
+                pitch_exhaust,
+                h_path_exhaust,
+                ..
+            }
+            | MechVentData::CentralisedContinuousMev {
+                orientation_exhaust,
+                pitch_exhaust,
+                h_path_exhaust,
+                ..
+            }
+            | MechVentData::DecentralisedContinuousMev {
+                orientation_exhaust,
+                pitch_exhaust,
+                h_path_exhaust,
+                ..
+            }
+            | MechVentData::Mvhr {
+                orientation_exhaust,
+                pitch_exhaust,
+                h_path_exhaust,
+                ..
+            } => (*orientation_exhaust, *pitch_exhaust, *h_path_exhaust),
+            _ => unreachable!("{}", panic_message),
+        };
+        let z_exhaust = *self.z_exhaust.as_ref().expect(panic_message);
+
+        let pressure_coefficient_exhaust = get_pressure_coefficient_from_pitch_and_orientation(
+            f_cross,
+            shield_class,
+            z_exhaust,
+            wind_direction,
+            orientation_exhaust,
+            pitch_exhaust,
+        )?;
+
+        Ok(calculate_pressure_difference_at_an_airflow_path(
+            h_path_exhaust,
+            pressure_coefficient_exhaust,
+            u_site,
+            t_e,
+            t_z,
+            p_z_ref,
+        ))
+    }
+
+    /// Calculate the air mass flow rates in and out through the fan while stopped
+    ///
+    /// Returns zero in both directions unless leakage through the stopped fan has been
+    /// described for this system.
+    ///
+    /// Arguments:
+    ///        * `u_site` - wind velocity at zone level (m/s)
+    ///        * `wind_direction` - direction wind is blowing from, in clockwise degrees from North
+    ///        * `f_cross` - boolean, dependent on if cross ventilation is possible or not
+    ///        * `shield_class` - indicates exposure to wind
+    ///        * `t_z` - thermal zone temperature (K)
+    ///        * `t_e` - external air temperature (K)
+    ///        * `p_z_ref`- internal reference pressure (Pa)
+    fn air_flow_rates_through_stopped_fan(
+        &self,
+        u_site: f64,
+        wind_direction: Orientation360,
+        f_cross: bool,
+        shield_class: VentilationShieldClass,
+        t_z: f64,
+        t_e: f64,
+        p_z_ref: f64,
+        timestep: Timestep,
+    ) -> anyhow::Result<(f64, f64)> {
+        let stopped_fan_leakage = if let Some(stopped_fan_leakage) = self.stopped_fan_leakage {
+            stopped_fan_leakage
+        } else {
+            return Ok((0.0, 0.0));
+        };
+
+        let delta_p_exhaust = self.pressure_difference_exhaust(
+            u_site,
+            wind_direction,
+            f_cross,
+            shield_class,
+            t_z,
+            t_e,
+            p_z_ref,
+        )?;
+
+        Ok(stopped_fan_leakage.calculate_flow_from_internal_p(
+            delta_p_exhaust,
+            1.0 - self.f_op_v(timestep)?,
+            t_e,
+            t_z,
+        ))
+    }
+
     /// Calculate the air flow rates to and from the ventilation zone required from mechanical ventilation.
-    /// T_z -- thermal zone temperature (K)
+    ///
+    /// * `u_site` - wind velocity at zone level (m/s)
+    /// * `wind_direction` - direction wind is blowing from, in clockwise degrees from North
+    /// * `f_cross` - boolean, dependent on if cross ventilation is possible or not
+    /// * `shield_class` - indicates exposure to wind
+    /// * `t_z` - thermal zone temperature (K)
+    /// * `t_e` - external air temperature (K)
+    /// * `p_z_ref` - internal reference pressure (Pa)
     fn calc_mech_vent_air_flw_rates_req_to_supply_vent_zone(
         &self,
         u_site: f64,
@@ -1611,49 +1958,15 @@ impl MechanicalVentilation {
 
             (delta_p_intake, 0.)
         } else if self.vent_type().has_extract() {
-            let (orientation_exhaust, pitch_exhaust, h_path_exhaust) = match self.vent_data {
-                MechVentData::Mvhr {
-                    orientation_exhaust,
-                    pitch_exhaust,
-                    h_path_exhaust,
-                    ..
-                }
-                | MechVentData::CentralisedContinuousMev {
-                    orientation_exhaust,
-                    pitch_exhaust,
-                    h_path_exhaust,
-                    ..
-                }
-                | MechVentData::DecentralisedContinuousMev {
-                    orientation_exhaust,
-                    pitch_exhaust,
-                    h_path_exhaust,
-                    ..
-                }
-                | MechVentData::IntermittentMev {
-                    orientation_exhaust,
-                    pitch_exhaust,
-                    h_path_exhaust,
-                } => (orientation_exhaust, pitch_exhaust, h_path_exhaust),
-                _ => bail!("Vent type was expected to have extract but was not recognised"),
-            };
-            let z_exhaust = self.z_exhaust.expect("should always exist");
-            let pressure_coefficient_exhaust = get_pressure_coefficient_from_pitch_and_orientation(
+            let delta_p_exhaust = self.pressure_difference_exhaust(
+                u_site,
+                wind_direction,
                 f_cross,
                 shield_class,
-                z_exhaust,
-                wind_direction,
-                orientation_exhaust,
-                pitch_exhaust,
-            )?;
-            let delta_p_exhaust = calculate_pressure_difference_at_an_airflow_path(
-                h_path_exhaust,
-                pressure_coefficient_exhaust,
-                u_site,
-                t_e,
                 t_z,
+                t_e,
                 p_z_ref,
-            );
+            )?;
 
             (0., delta_p_exhaust)
         } else {
@@ -1669,8 +1982,11 @@ impl MechanicalVentilation {
                 // Based on Equation 18 and 19
                 let mut qv_sup_dis_req = f_op_v * qv_sup_req;
                 if self.vent_type().has_supply() {
+                    // Back pressure changes the flow the fan delivers while it runs, so the
+                    // change applies for the same part of the time step as the flow it acts on
                     let flow_intake_change_due_to_pressure =
-                        flow_change_coefficient * delta_p_intake / LITRES_PER_CUBIC_METRE as f64
+                        f_op_v * flow_change_coefficient * delta_p_intake
+                            / LITRES_PER_CUBIC_METRE as f64
                             * SECONDS_PER_HOUR as f64;
                     qv_sup_dis_req =
                         max_of_2(0., qv_sup_dis_req + flow_intake_change_due_to_pressure);
@@ -1678,8 +1994,11 @@ impl MechanicalVentilation {
 
                 let mut qv_eta_dis_req = f_op_v * qv_eta_req;
                 if self.vent_type().has_extract() {
+                    // Back pressure changes the flow the fan delivers while it runs, so the
+                    // change applies for the same part of the time step as the flow it acts on
                     let flow_exhaust_change_due_to_pressure =
-                        flow_change_coefficient * delta_p_exhaust / LITRES_PER_CUBIC_METRE as f64
+                        f_op_v * flow_change_coefficient * delta_p_exhaust
+                            / LITRES_PER_CUBIC_METRE as f64
                             * SECONDS_PER_HOUR as f64;
                     qv_eta_dis_req =
                         min_of_2(0., qv_eta_dis_req + flow_exhaust_change_due_to_pressure);
@@ -1969,6 +2288,7 @@ pub(crate) struct InfiltrationVentilation {
     #[cfg(test)] // optional behaviour override for tests, akin to mocking
     calc_air_changes_fn: Option<CalcAirChangesFn>,
     infiltration_reduction_lower: f64,
+    infiltration_increase_lower: f64,
 }
 
 #[cfg(test)]
@@ -2023,7 +2343,7 @@ impl InfiltrationVentilation {
         smart_air_brick_control: Option<Arc<SetpointTimeControl>>,
         vents_open_during_airtightness_test: Option<bool>,
         smart_air_brick_floor_area_fraction: Option<f64>,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
         let ventilation_zone_height = leaks.ventilation_zone_height;
         let all_leaks = Self::make_leak_objects(
             leaks,
@@ -2038,7 +2358,7 @@ impl InfiltrationVentilation {
         let other_leaks = all_leaks.as_slice()[2..].to_vec();
         let smart_air_brick_floor_area_fraction =
             smart_air_brick_floor_area_fraction.unwrap_or(1.0);
-        //  Precompute the infiltration reduction factor for lower facade leaks.
+        //  Precompute the infiltration adjustment factors for lower facade leaks.
         //  The BRE Airex ECO4 trial (2024) found an 11.3% reduction in overall
         //  dwelling airtightness when vents close. Since this reduction is
         //  physically attributable to the lower facade leaks (where the air
@@ -2054,22 +2374,54 @@ impl InfiltrationVentilation {
         //  the representative case (semi-detached, test_result=12, U=0.8,
         //  R=0.7) achieves a ~6.6% space heat demand reduction, matching the
         //  target in the methodology paper.
+        //
+        // The airtightness test measures the dwelling in whichever vent state
+        // it was carried out in, so that state is the baseline the adjustment
+        // works from. Closing the vents from the open state takes a fraction R
+        // of whole-dwelling leakage away, a multiplier of (1 - R). Opening them
+        // from the closed state puts the same leakage back, a multiplier of
+        // 1 / (1 - R), which is 1 + R / (1 - R). At whole-dwelling level the two
+        // multipliers are reciprocals of each other.
+        //
+        // Only the lower facade leaks are adjusted, so R and R / (1 - R) are
+        // each divided by the lower facade share to give the factor applied to
+        // those leaks. Dividing by the share does not preserve the reciprocal
+        // relationship, so each factor is derived from its own whole-dwelling
+        // figure. The share is geometric, a fixed proportion of the measured
+        // total, and so is the same whichever state the test was carried out in.
         let area_facades = leaks.area_facades;
         let area_roof = leaks.area_roof;
         let area_total = area_facades + area_roof;
         let infiltration_reduction_overall = 0.139 * smart_air_brick_floor_area_fraction;
+        let infiltration_increase_overall =
+            infiltration_reduction_overall / (1.0 - infiltration_reduction_overall);
 
-        let infiltration_reduction_lower = if smart_air_brick_control.is_some() {
+        let (infiltration_reduction_lower, infiltration_increase_lower) = if smart_air_brick_control
+            .is_some()
+        {
             if area_total > 0.0 && area_facades > 0.0 {
                 let fraction_lower_facade = 0.5 * area_facades / area_total;
-                infiltration_reduction_overall / fraction_lower_facade
+
+                let (infiltration_reduction_lower, infiltration_increase_lower) = (
+                    infiltration_reduction_overall / fraction_lower_facade,
+                    infiltration_increase_overall / fraction_lower_facade,
+                );
+
+                if vents_open_during_airtightness_test == Some(true)
+                    && infiltration_reduction_lower >= 1.0
+                {
+                    bail!("Smart air brick infiltration reduction cannot be represented: closing the vents removes {infiltration_reduction_overall:.3} of whole-dwelling leakage, but the lower facade carries only {fraction_lower_facade:.3} of it. Raise area_facades ({area_facades} m²) relative to area_roof ({area_roof} m²).");
+                }
+
+                (infiltration_reduction_lower, infiltration_increase_lower)
             } else {
-                0.0
+                (0.0, 0.0)
             }
         } else {
-            0.0
+            (0.0, 0.0)
         };
-        Self {
+
+        Ok(Self {
             f_cross,
             shield_class,
             c_rgh_site: terrain_class_to_roughness_coeff(
@@ -2095,7 +2447,8 @@ impl InfiltrationVentilation {
             vents_open_during_airtightness_test,
             smart_air_brick_floor_area_fraction,
             infiltration_reduction_lower,
-        }
+            infiltration_increase_lower,
+        })
     }
 
     #[cfg(test)] // set override of ach function under test scenario
@@ -2356,7 +2709,7 @@ impl InfiltrationVentilation {
         ))
     }
 
-    ///    Calculate the infiltration adjustment for lower facade leaks.
+    /// Calculate the infiltration adjustment for lower facade leaks.
     ///
     /// Returns a multiplier to apply to lower facade leak flows inside
     /// the mass balance solver, so that the solver finds the correct
@@ -2364,8 +2717,9 @@ impl InfiltrationVentilation {
     ///
     /// The adjustment is applied only to lower facade leaks (closest to
     /// where the air bricks are physically located) rather than to all leaks.
-    /// The reduction factor is scaled so that the overall dwelling-wide
-    /// effect matches the target from the BRE Airex ECO4 trial.
+    /// The reduction and increase factors are scaled so that the overall
+    /// dwelling-wide effect matches the target from the BRE Airex ECO4 trial,
+    /// whichever vent state the airtightness test was carried out in.
     ///
     /// The subfloor void ventilation component of the floor U-value is
     /// adjusted separately in building_element.py (equiv_therma_trans).
@@ -2391,8 +2745,7 @@ impl InfiltrationVentilation {
                 } else {
                     // Vents were CLOSED during test.
                     // Opening vents increases lower facade leakage.
-                    let increase_factor = 1.0 / (1.0 - self.infiltration_reduction_lower) - 1.0;
-                    1.0 + increase_factor * current_opening_ratio
+                    1.0 + self.infiltration_increase_lower * current_opening_ratio
                 }
             }
             _ => 1.0,
@@ -2423,6 +2776,8 @@ impl InfiltrationVentilation {
     /// qm_out_through_vents - Air mass flow rate leaving through vents (openings in the external envelope)
     /// qm_in_through_leaks - Air mass flow rate entering through envelope leakage
     /// qm_out_through_leaks - Air mass flow rate leaving through envelope leakage
+    /// qm_in_through_stopped_fans - Air mass flow rate entering through stopped fans
+    /// qm_out_through_stopped_fans - Air mass flow rate leaving through stopped fans
     fn implicit_mass_balance_for_internal_reference_pressure_components(
         &self,
         p_z_ref: f64,
@@ -2433,7 +2788,7 @@ impl InfiltrationVentilation {
         r_v_arg: f64,
         r_w_arg_min_max: Option<f64>,
         reporting_flag: Option<ReportingFlag>,
-        simtime: Timestep,
+        timestep: Timestep,
     ) -> anyhow::Result<(f64, f64, f64)> {
         let u_site = wind_speed_at_zone_level(self.c_rgh_site, wind_speed, None, None, None);
         let t_e = celsius_to_kelvin(temp_exterior_air)?;
@@ -2444,6 +2799,8 @@ impl InfiltrationVentilation {
         let mut qm_out_through_vents = 0.;
         let mut qm_in_through_leaks = 0.;
         let mut qm_out_through_leaks = 0.;
+        let mut qm_in_through_stopped_fans = 0.;
+        let mut qm_out_through_stopped_fans = 0.;
         let mut qm_in_through_comb = 0.;
         let mut qm_out_through_comb = 0.;
         let qm_in_through_passive_hybrid_ducts = 0.;
@@ -2462,7 +2819,7 @@ impl InfiltrationVentilation {
                 self.f_cross,
                 self.shield_class,
                 r_w_arg_min_max,
-                simtime,
+                timestep,
             )?;
             qm_in_through_window_opening += qm_in;
             qm_out_through_window_opening += qm_out;
@@ -2483,7 +2840,7 @@ impl InfiltrationVentilation {
             qm_out_through_vents += qm_out;
         }
 
-        let lower_facade_adjustment = self.calculate_lower_facade_infiltration_adjustment(simtime);
+        let lower_facade_adjustment = self.calculate_lower_facade_infiltration_adjustment(timestep);
 
         for leak in &self.lower_facade_leaks {
             let (qm_in, qm_out) = leak.calculate_flow_from_internal_p(
@@ -2551,16 +2908,38 @@ impl InfiltrationVentilation {
                     t_z,
                     t_e,
                     p_z_ref,
-                    simtime,
+                    timestep,
                 )?;
             qm_sup_to_vent_zone += qm_sup;
             qm_eta_from_vent_zone += qm_eta;
             qm_in_effective_heat_recovery_saving_total += qm_in_effective_heat_recovery_saving;
+
+            // Air passing through the fan while it is stopped is an unintended opening in
+            // the envelope rather than air the fan moves, so it joins the mass balance
+            // alongside the envelope leakage but is accumulated separately: the leaks are
+            // derived from a measured airtightness result and this flow is calculated, so
+            // mixing them would leave neither open to checking. Counting both does not
+            // double count, as an airtightness test seals the extract fans and their
+            // leakage is absent from the measured figure. Zero unless described for this
+            // system.
+            let (qm_in, qm_out) = mech_vent.air_flow_rates_through_stopped_fan(
+                u_site,
+                wind_direction,
+                self.f_cross,
+                self.shield_class,
+                t_z,
+                t_e,
+                p_z_ref,
+                timestep,
+            )?;
+            qm_in_through_stopped_fans += qm_in;
+            qm_out_through_stopped_fans += qm_out;
         }
 
         let qm_in = qm_in_through_window_opening
             + qm_in_through_vents
             + qm_in_through_leaks
+            + qm_in_through_stopped_fans
             + qm_in_through_comb
             + qm_in_through_passive_hybrid_ducts
             + qm_sup_to_vent_zone;
@@ -2568,6 +2947,7 @@ impl InfiltrationVentilation {
         let qm_out = qm_out_through_window_opening
             + qm_out_through_vents
             + qm_out_through_leaks
+            + qm_out_through_stopped_fans
             + qm_out_through_comb
             + qm_out_through_passive_hybrid_ducts
             + qm_eta_from_vent_zone;
@@ -2582,7 +2962,7 @@ impl InfiltrationVentilation {
                 self.detailed_results
                     .write()
                     .push(VentilationDetailedResult {
-                        timestep_index: simtime.index,
+                        timestep_index: timestep.index,
                         reporting_flag,
                         r_v_arg,
                         incoming_air_flow,
@@ -2596,6 +2976,8 @@ impl InfiltrationVentilation {
                         qm_out_through_vents,
                         qm_in_through_leaks,
                         qm_out_through_leaks,
+                        qm_in_through_stopped_fans,
+                        qm_out_through_stopped_fans,
                         qm_in_through_comb,
                         qm_out_through_comb,
                         qm_in_through_passive_hybrid_ducts,
@@ -3062,6 +3444,32 @@ impl InfiltrationVentilation {
                 })
                 .next();
             let sfp_in_use_factor = mech_vents_data.sfp_in_use_factor;
+
+            let stopped_fan_leakage: Option<StoppedFanLeakage> =
+                if let MechanicalVentilationInput {
+                    vent_data:
+                        MechVentDataInput::IntermittentMev {
+                            leakage_when_stopped:
+                                MechanicalVentilationLeakageWhenStopped {
+                                    back_draught_protection,
+                                    diameter,
+                                },
+                            ..
+                        },
+                    ..
+                } = &mech_vents_data
+                {
+                    Some(StoppedFanLeakage::new(
+                        *back_draught_protection,
+                        *diameter,
+                        input.altitude,
+                    )?)
+                } else {
+                    None
+                };
+
+            // let leakage_when_stopped_data = mech_vents_data.
+
             let energy_supply = energy_supplies
                 .get(&mech_vents_data.energy_supply)
                 .ok_or_else(|| {
@@ -3214,10 +3622,11 @@ impl InfiltrationVentilation {
                     None
                 },
                 Some(ventilation_zone_height),
+                stopped_fan_leakage,
             )?));
         }
 
-        Ok(InfiltrationVentilation::new(
+        InfiltrationVentilation::new(
             input.cross_vent_possible,
             input.shield_class,
             &input.terrain_class,
@@ -3235,7 +3644,7 @@ impl InfiltrationVentilation {
             smart_air_brick_control,
             vents_open_during_airtightness_test,
             smart_air_brick_floor_area_fraction,
-        ))
+        )
     }
 }
 
@@ -3363,6 +3772,8 @@ pub(crate) struct VentilationDetailedResult {
     qm_out_through_vents: f64,
     qm_in_through_leaks: f64,
     qm_out_through_leaks: f64,
+    qm_in_through_stopped_fans: f64,
+    qm_out_through_stopped_fans: f64,
     qm_in_through_comb: f64,
     qm_out_through_comb: f64,
     qm_in_through_passive_hybrid_ducts: f64,
@@ -3391,6 +3802,8 @@ impl VentilationDetailedResult {
             self.qm_out_through_vents.to_string(),
             self.qm_in_through_leaks.to_string(),
             self.qm_out_through_leaks.to_string(),
+            self.qm_in_through_stopped_fans.to_string(),
+            self.qm_out_through_stopped_fans.to_string(),
             self.qm_in_through_comb.to_string(),
             self.qm_out_through_comb.to_string(),
             self.qm_in_through_passive_hybrid_ducts.to_string(),
@@ -3421,6 +3834,8 @@ impl From<VentilationDetailedResult> for Vec<StringOrNumber> {
             value.qm_out_through_vents.into(),
             value.qm_in_through_leaks.into(),
             value.qm_out_through_leaks.into(),
+            value.qm_in_through_stopped_fans.into(),
+            value.qm_out_through_stopped_fans.into(),
             value.qm_in_through_comb.into(),
             value.qm_out_through_comb.into(),
             value.qm_in_through_passive_hybrid_ducts.into(),
@@ -3457,7 +3872,7 @@ mod tests {
     use crate::core::space_heat_demand::ventilation::FacadeDirection::{
         Roof, Roof10, Roof10_30, Roof30, WindSeg2, WindSeg4,
     };
-    use crate::input::{FuelType, SetpointBoundsInput};
+    use crate::input::{FuelType, MechanicalVentilationPosition, SetpointBoundsInput};
     use approx::assert_relative_eq;
     use parking_lot::lock_api::RwLock;
     use rstest::{fixture, rstest};
@@ -4079,7 +4494,8 @@ mod tests {
         .unwrap();
         let energy_supplies =
             IndexMap::from([("mains elec".into(), Arc::new(RwLock::new(energy_supply)))]);
-        let control1 = SetpointTime(SetpointTimeControl::new(vec![], 0, 1., None, None, 1.).into());
+        let control1 =
+            SetpointTime(SetpointTimeControl::new(vec![], 0, 1., None, None, 1., None).into());
         let control2 = OnOffTime(OnOffTimeControl::new(vec![], 0, 1.).into());
         let controls: Controls = Controls::new(
             vec![],
@@ -4144,7 +4560,8 @@ mod tests {
             FuelType::Electricity,
             simulation_time_iterator.total_steps(),
         )
-        .build();
+        .build()
+        .unwrap();
         let energy_supplies =
             IndexMap::from([("mains elec".into(), Arc::new(RwLock::new(energy_supply)))]);
 
@@ -4176,7 +4593,8 @@ mod tests {
             FuelType::Electricity,
             simulation_time_iterator.total_steps(),
         )
-        .build();
+        .build()
+        .unwrap();
         let energy_supplies =
             IndexMap::from([("mains elec".into(), Arc::new(RwLock::new(energy_supply)))]);
         let infiltration_ventilation = InfiltrationVentilation::create(
@@ -4194,6 +4612,83 @@ mod tests {
         assert_eq!(infiltration_ventilation.leaks[4].facade_direction, Roof10);
 
         // tests for combustion appliances not relevant as this type has been removed
+
+        // Test with leakage through a stopped intermittent extract fan
+        let mut leakage_infiltration_ventilation = infiltration_ventilation_input.clone();
+        leakage_infiltration_ventilation.mechanical_ventilation["mechvent1"].vent_data =
+            MechVentDataInput::IntermittentMev {
+                position_exhaust: MechanicalVentilationPosition {
+                    orientation360: Default::default(),
+                    pitch: 0.0,
+                    mid_height_air_flow_path: 0.0,
+                }, // position_exhaust must be set, but giving a default set of field values here
+                leakage_when_stopped: serde_json::from_value(json!({
+                    "back_draught_protection": "external terminal",
+                    "diameter": "100 mm",
+                }))
+                .unwrap(),
+            };
+        let energy_supplies = IndexMap::from([(
+            arcstr::literal!("mains elec"),
+            Arc::new(RwLock::new(
+                EnergySupplyBuilder::new(
+                    FuelType::Electricity,
+                    simulation_time_iterator.total_steps(),
+                )
+                .build()
+                .unwrap(),
+            )),
+        )]);
+
+        let infiltration_ventilation = InfiltrationVentilation::create(
+            &leakage_infiltration_ventilation,
+            &zone_input,
+            true,
+            &energy_supplies,
+            &controls,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+        let stopped_fan_leakage = infiltration_ventilation.mech_vents()[0]
+            .stopped_fan_leakage
+            .unwrap();
+
+        assert_relative_eq!(
+            stopped_fan_leakage.calculate_volume_flow_rate(-20.0, 1.0),
+            -39.093016923755286
+        );
+
+        // Test without leakage through a stopped fan
+        let energy_supplies = IndexMap::from([(
+            arcstr::literal!("mains elec"),
+            Arc::new(RwLock::new(
+                EnergySupplyBuilder::new(
+                    FuelType::Electricity,
+                    simulation_time_iterator.total_steps(),
+                )
+                .build()
+                .unwrap(),
+            )),
+        )]);
+
+        let infiltration_ventilation = InfiltrationVentilation::create(
+            &infiltration_ventilation_input,
+            &zone_input,
+            true,
+            &energy_supplies,
+            &controls,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+        assert!(infiltration_ventilation.mech_vents()[0]
+            .stopped_fan_leakage
+            .is_none());
     }
 
     #[fixture]
@@ -4748,11 +5243,16 @@ mod tests {
 
     #[fixture]
     fn energy_supply(simulation_time_iterator: SimulationTimeIterator) -> EnergySupply {
+        create_energy_supply(&simulation_time_iterator)
+    }
+
+    fn create_energy_supply(simulation_time_iterator: &SimulationTimeIterator) -> EnergySupply {
         EnergySupplyBuilder::new(
             FuelType::Electricity,
             simulation_time_iterator.total_steps(),
         )
         .build()
+        .unwrap()
     }
 
     #[fixture]
@@ -4902,6 +5402,7 @@ mod tests {
             MVHRLocation::Inside.into(),
             ductwork.into(),
             None,
+            None,
         )
         .unwrap()
     }
@@ -4949,6 +5450,7 @@ mod tests {
             SetpointBoundsInput::MinOnly { setpoint_min: 16.0 }.into(),
             None,
             1.,
+            None,
         )
     }
 
@@ -4978,6 +5480,7 @@ mod tests {
             None,
             None,
             1.0,
+            None,
             None,
             None,
             None,
@@ -5024,6 +5527,7 @@ mod tests {
             None,
             None,
             Some(1.),
+            None,
         )
         .unwrap();
         let MechVentData::PositiveInputVentilation {
@@ -5196,6 +5700,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
 
@@ -5243,6 +5748,7 @@ mod tests {
             None,
             None,
             Some(1.),
+            None,
         )
         .unwrap();
         assert_relative_eq!(
@@ -5283,6 +5789,7 @@ mod tests {
             Some(0.),
             None,
             1.,
+            None,
             None,
             None,
             None,
@@ -5336,6 +5843,7 @@ mod tests {
             None,
             None,
             1.0,
+            None,
             None,
             None,
             None,
@@ -5475,6 +5983,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
 
@@ -5577,6 +6086,7 @@ mod tests {
                 MVHRLocation::Inside.into(),
                 mvhr_ductwork.into(),
                 None,
+                None,
             )
             .unwrap();
             let mechanical_ventilations = vec![Arc::new(mechanical_ventilation)];
@@ -5599,6 +6109,7 @@ mod tests {
                 None,
                 None,
             )
+            .unwrap()
         }
 
         #[test]
@@ -5754,6 +6265,8 @@ mod tests {
                 qm_out_through_vents: 0.,
                 qm_in_through_leaks: 49.99658917499436,
                 qm_out_through_leaks: -124.26595718589283,
+                qm_in_through_stopped_fans: 0.,
+                qm_out_through_stopped_fans: 0.,
                 qm_in_through_comb: 0.,
                 qm_out_through_comb: 0.,
                 qm_in_through_passive_hybrid_ducts: 0.,
@@ -5779,6 +6292,8 @@ mod tests {
                 qm_out_through_vents: 0.,
                 qm_in_through_leaks: 49.822565941449234,
                 qm_out_through_leaks: -116.31574040422807,
+                qm_in_through_stopped_fans: 0.,
+                qm_out_through_stopped_fans: 0.,
                 qm_in_through_comb: 0.,
                 qm_out_through_comb: 0.,
                 qm_in_through_passive_hybrid_ducts: 0.,
@@ -5793,8 +6308,8 @@ mod tests {
 
             // Check detailed results
             assert_eq!(results.read().len(), 2);
-            assert_eq!(results.read()[0].as_string_values().len(), 23);
-            assert_eq!(results.read()[1].as_string_values().len(), 23);
+            assert_eq!(results.read()[0].as_string_values().len(), 25);
+            assert_eq!(results.read()[1].as_string_values().len(), 25);
             assert_eq!(results.read()[0], expected_result1);
             assert_eq!(results.read()[1], expected_result2);
         }
@@ -6141,9 +6656,6 @@ mod tests {
             smart_air_brick: Option<Arc<SetpointTimeControl>>,
             vents_open_during_airtightness_test: Option<bool>,
         ) -> InfiltrationVentilation {
-            let ctrl = ctrl_that_is_on(simulation_time_iterator);
-            let windows = vec![create_window(Some(ctrl), 30.)];
-            let vents = vec![Vent::new(1.5, 100., 20., 0.0.into(), 90., 30., 2.5)];
             let leaks = CompletedVentilationLeaks {
                 ventilation_zone_height: 6.,
                 test_pressure: 50.,
@@ -6153,6 +6665,47 @@ mod tests {
                 env_area: 220.,
                 altitude: 30.,
             };
+
+            create_infiltration_ventilation_with_smart_air_brick_with_leaks(
+                simulation_time_iterator,
+                combustion_appliances,
+                energy_supply,
+                smart_air_brick,
+                vents_open_during_airtightness_test,
+                leaks,
+            )
+        }
+
+        fn create_infiltration_ventilation_with_smart_air_brick_with_leaks(
+            simulation_time_iterator: &SimulationTimeIterator,
+            combustion_appliances: CombustionAppliances,
+            energy_supply: EnergySupply,
+            smart_air_brick: Option<Arc<SetpointTimeControl>>,
+            vents_open_during_airtightness_test: Option<bool>,
+            leaks: CompletedVentilationLeaks,
+        ) -> InfiltrationVentilation {
+            create_infiltration_ventilation_with_smart_air_brick_with_leaks_result(
+                simulation_time_iterator,
+                combustion_appliances,
+                energy_supply,
+                smart_air_brick,
+                vents_open_during_airtightness_test,
+                leaks,
+            )
+            .unwrap()
+        }
+
+        fn create_infiltration_ventilation_with_smart_air_brick_with_leaks_result(
+            simulation_time_iterator: &SimulationTimeIterator,
+            combustion_appliances: CombustionAppliances,
+            energy_supply: EnergySupply,
+            smart_air_brick: Option<Arc<SetpointTimeControl>>,
+            vents_open_during_airtightness_test: Option<bool>,
+            leaks: CompletedVentilationLeaks,
+        ) -> anyhow::Result<InfiltrationVentilation> {
+            let ctrl = ctrl_that_is_on(simulation_time_iterator);
+            let windows = vec![create_window(Some(ctrl), 30.)];
+            let vents = vec![Vent::new(1.5, 100., 20., 0.0.into(), 90., 30., 2.5)];
             let combustion_appliances_list = vec![combustion_appliances];
             let air_terminal_devices = Vec::<AirTerminalDevices>::new();
             let energy_supply = Arc::new(RwLock::new(energy_supply));
@@ -6221,6 +6774,7 @@ mod tests {
                 MVHRLocation::Inside.into(),
                 mvhr_ductwork.into(),
                 None,
+                None,
             )
             .unwrap();
             let mechanical_ventilations = vec![Arc::new(mechanical_ventilation)];
@@ -6265,6 +6819,7 @@ mod tests {
                 None,
                 None,
                 timestep,
+                None,
             )
             .into();
 
@@ -6309,6 +6864,7 @@ mod tests {
                 None,
                 None,
                 timestep,
+                None,
             )
             .into();
             let infiltration_ventilation_with_patched_smart_air_brick_no_setpoint =
@@ -6349,26 +6905,438 @@ mod tests {
                 None,
                 None,
                 timestep,
+                None,
             )
             .into();
+            let vents_open = false;
             let infiltration_ventilation_with_patched_smart_air_brick_vents_closed =
                 create_infiltration_ventilation_with_smart_air_brick(
                     &simulation_time_iterator,
                     combustion_appliances,
                     energy_supply,
                     Some(control),
-                    Some(false),
+                    Some(vents_open),
                 );
-            let expected = 1.
-                / (1.
-                    - infiltration_ventilation_with_patched_smart_air_brick_vents_closed
-                        .infiltration_reduction_lower);
+
+            // Closing the vents reduces whole-dwelling leakage by 0.139, so opening
+            // them from the tested-closed state increases it by 0.139 / 0.861 =
+            // 0.16144. Lower facade fraction = 0.5 * 85.0 / 110.0 = 0.38636, and
+            // at t=0 (fully open): adjustment = 1.0 + 0.16144 / 0.38636
+            let expected = 1.41784518685523;
             let adjustment = infiltration_ventilation_with_patched_smart_air_brick_vents_closed
                 .calculate_lower_facade_infiltration_adjustment(
                     simulation_time_iterator.current_iteration(),
                 );
-            println!("adjustment: {}, expected: {}", adjustment, expected);
             assert_relative_eq!(adjustment, expected, epsilon = 1e-6);
+        }
+
+        #[rstest]
+        fn test_lower_facade_infiltration_adjustment_vents_closed_during_test_whole_dwelling(
+            simulation_time_iterator: SimulationTimeIterator,
+            combustion_appliances: CombustionAppliances,
+        ) {
+            let schedule = vec![Some(1.0)]
+                .into_iter()
+                .chain(std::iter::repeat_n(Some(0.0), 8759))
+                .collect::<Vec<Option<f64>>>();
+            let start_day = 0;
+            let time_series_step = 1.;
+            let timestep = 1.;
+
+            // Two geometries: the fixture (facades 85, roof 25) and a roof-dominated
+            // single-storey dwelling (facades 100, roof 200).
+            for (area_facades, area_roof) in [(85., 25.), (100., 200.)] {
+                let leaks = CompletedVentilationLeaks {
+                    ventilation_zone_height: 6.,
+                    test_pressure: 50.,
+                    test_result: 1.2,
+                    area_roof,
+                    area_facades,
+                    env_area: 220.,
+                    altitude: 30.,
+                };
+
+                let control = SetpointTimeControl::new(
+                    schedule.clone(),
+                    start_day,
+                    time_series_step,
+                    None,
+                    None,
+                    timestep,
+                    None,
+                );
+
+                let infiltration_ventilation =
+                    create_infiltration_ventilation_with_smart_air_brick_with_leaks(
+                        &simulation_time_iterator,
+                        combustion_appliances,
+                        create_energy_supply(&simulation_time_iterator),
+                        Some(control.into()),
+                        Some(false),
+                        leaks,
+                    );
+
+                let adjustment = infiltration_ventilation
+                    .calculate_lower_facade_infiltration_adjustment(
+                        simulation_time_iterator.current_iteration(),
+                    );
+
+                // Lower facade leaks carry fraction_lower of total leakage; the
+                // rest is unchanged. 1 / (1 - 0.139) = 1.16144
+                let fraction_lower = 0.5 * area_facades / (area_facades + area_roof);
+                let whole_dwelling = (1.0 - fraction_lower) + fraction_lower * adjustment;
+
+                assert_relative_eq!(whole_dwelling, 1.1614401858304297, epsilon = 1e-6);
+            }
+        }
+
+        #[rstest]
+        fn test_smart_air_brick_reduction_exceeding_lower_facade_share_raises(
+            simulation_time_iterator: SimulationTimeIterator,
+            combustion_appliances: CombustionAppliances,
+        ) {
+            let schedule = vec![Some(1.0)]
+                .into_iter()
+                .chain(std::iter::repeat_n(Some(0.0), 8759))
+                .collect::<Vec<Option<f64>>>();
+            let start_day = 0;
+            let time_series_step = 1.;
+            let timestep = 1.;
+
+            let control = SetpointTimeControl::new(
+                schedule.clone(),
+                start_day,
+                time_series_step,
+                None,
+                None,
+                timestep,
+                None,
+            );
+
+            // A lower facade share of leakage at or below the whole-dwelling reduction
+            // (roof area more than about 2.6 times facade area) cannot be represented.
+
+            // fraction_lower = 0.5 * 100 / 800 = 0.0625 < 0.139
+            let leaks = CompletedVentilationLeaks {
+                ventilation_zone_height: 6.,
+                test_pressure: 50.,
+                test_result: 1.2,
+                area_roof: 700.,
+                area_facades: 100.,
+                env_area: 220.,
+                altitude: 30.,
+            };
+
+            let vents_open = true;
+            let result = create_infiltration_ventilation_with_smart_air_brick_with_leaks_result(
+                &simulation_time_iterator,
+                combustion_appliances,
+                create_energy_supply(&simulation_time_iterator),
+                Some(control.into()),
+                Some(vents_open),
+                leaks,
+            );
+
+            assert!(result.is_err());
+        }
+
+        #[rstest]
+        fn test_smart_air_brick_reduction_exceeding_lower_facade_share_allowed_when_tested_closed(
+            simulation_time_iterator: SimulationTimeIterator,
+            combustion_appliances: CombustionAppliances,
+        ) {
+            // A tested-closed dwelling is accepted at any lower facade share.
+            // The same geometry is rejected when the test was done with the vents open, in
+            // test_smart_air_brick_reduction_exceeding_lower_facade_share_raises. Opening the
+            // vents adds leakage rather than taking it away, so the multiplier stays positive
+            // and finite however small the lower facade share is.
+
+            let schedule = vec![Some(1.0)]
+                .into_iter()
+                .chain(std::iter::repeat_n(Some(0.0), 8759))
+                .collect::<Vec<Option<f64>>>();
+            let start_day = 0;
+            let time_series_step = 1.;
+            let timestep = 1.;
+
+            let control = SetpointTimeControl::new(
+                schedule.clone(),
+                start_day,
+                time_series_step,
+                None,
+                None,
+                timestep,
+                None,
+            );
+
+            // A lower facade share of leakage at or below the whole-dwelling reduction
+            // (roof area more than about 2.6 times facade area) cannot be represented.
+
+            // fraction_lower = 0.5 * 100 / 800 = 0.0625 < 0.139
+            let leaks = CompletedVentilationLeaks {
+                ventilation_zone_height: 6.,
+                test_pressure: 50.,
+                test_result: 1.2,
+                area_roof: 700.,
+                area_facades: 100.,
+                env_area: 220.,
+                altitude: 30.,
+            };
+
+            let vents_open = false;
+            let result = create_infiltration_ventilation_with_smart_air_brick_with_leaks_result(
+                &simulation_time_iterator,
+                combustion_appliances,
+                create_energy_supply(&simulation_time_iterator),
+                Some(control.into()),
+                Some(vents_open),
+                leaks,
+            );
+
+            assert!(result.is_ok());
+            let infiltration_ventilation = result.unwrap();
+
+            // At t=0 (fully open): adjustment = 1.0 + (0.139 / 0.861) / 0.0625
+            let adjustment = infiltration_ventilation
+                .calculate_lower_facade_infiltration_adjustment(
+                    simulation_time_iterator.current_iteration(),
+                );
+
+            assert_relative_eq!(adjustment, 3.5830429732868646, epsilon = 1e-6);
+        }
+
+        #[rstest]
+        fn test_calculate_volume_flow_rate_by_category_and_diameter() {
+            // Test the fitted flow at 20 Pa in each direction, for every fan archetype
+            // Expected values are C * 20 ** n l/s converted to m3/h (* 3600 / 1000), with the
+            // coefficients for the fan's back-draught protection and diameter, and the sign
+            // following the pressure difference.
+
+            let expected_flows = vec![
+                (
+                    BackDraughtProtection::InternalDamper,
+                    ExtractFanDiameter::Diameter100mm,
+                    (-6.416750634122365, 5.535442448303561),
+                ),
+                (
+                    BackDraughtProtection::ExternalTerminal,
+                    ExtractFanDiameter::Diameter100mm,
+                    (-39.093016923755286, 5.595911104926941),
+                ),
+                (
+                    BackDraughtProtection::None,
+                    ExtractFanDiameter::Diameter100mm,
+                    (-36.22739843838265, 36.22739843838265),
+                ),
+                (
+                    BackDraughtProtection::InternalDamper,
+                    ExtractFanDiameter::Diameter150mm,
+                    (-45.27377892913485, 19.25753162071571),
+                ),
+                (
+                    BackDraughtProtection::ExternalTerminal,
+                    ExtractFanDiameter::Diameter150mm,
+                    (-137.17039867186259, 20.05445998666636),
+                ),
+            ];
+
+            for flow in expected_flows {
+                let (back_draught_protection, diameter, (expected_outward, expected_inward)) = flow;
+                let leakage =
+                    StoppedFanLeakage::new(back_draught_protection, diameter, 0.0).unwrap();
+
+                assert_relative_eq!(
+                    leakage.calculate_volume_flow_rate(-20.0, 1.0),
+                    expected_outward,
+                    epsilon = 1e-8
+                );
+                assert_relative_eq!(
+                    leakage.calculate_volume_flow_rate(20.0, 1.0),
+                    expected_inward,
+                    epsilon = 1e-8
+                );
+            }
+        }
+
+        #[rstest]
+        fn test_calculate_volume_flow_rate_check_valve_asymmetry() {
+            // Test that a back-draught damper passes far less air inward than outward
+            let leakage = StoppedFanLeakage::new(
+                BackDraughtProtection::ExternalTerminal,
+                ExtractFanDiameter::Diameter100mm,
+                0.0,
+            )
+            .unwrap();
+
+            let flow_outward = leakage.calculate_volume_flow_rate(-20.0, 1.0);
+            let flow_inward = leakage.calculate_volume_flow_rate(20.0, 1.0);
+
+            // 39.09 m3/h out against 5.60 m3/h in at the same 20 Pa
+            assert_relative_eq!(
+                flow_outward.abs() / flow_inward,
+                6.985996773489788,
+                epsilon = 1e-8
+            );
+        }
+
+        #[rstest]
+        fn test_calculate_volume_flow_rate_scaled_by_fraction_stopped() {
+            // Test that the flow is averaged over the whole time step
+            let leakage = StoppedFanLeakage::new(
+                BackDraughtProtection::ExternalTerminal,
+                ExtractFanDiameter::Diameter100mm,
+                0.0,
+            )
+            .unwrap();
+
+            // A quarter of -39.093016923755286 m3/h, the fan being stopped for a quarter
+            // of the time step
+            assert_relative_eq!(
+                leakage.calculate_volume_flow_rate(-20.0, 0.25),
+                -9.773254230938822,
+                epsilon = 1e-8
+            );
+        }
+
+        #[rstest]
+        fn test_calculate_volume_flow_rate_no_pressure_difference() {
+            let leakage = StoppedFanLeakage::new(
+                BackDraughtProtection::None,
+                ExtractFanDiameter::Diameter100mm,
+                0.0,
+            )
+            .unwrap();
+
+            assert_eq!(leakage.calculate_volume_flow_rate(0.0, 1.0), 0.0);
+        }
+
+        #[rstest]
+        fn test_calculate_volume_flow_rate_continuous_at_the_fitted_limit() {
+            // Test that the flow is unchanged at the top of the fitted range
+            // The turbulent continuation is anchored there, so the fitted law and the
+            // continuation must agree at 30 Pa and the flow must not step.
+
+            let leakage = StoppedFanLeakage::new(
+                BackDraughtProtection::ExternalTerminal,
+                ExtractFanDiameter::Diameter150mm,
+                0.0,
+            )
+            .unwrap();
+
+            // Outward, so the internal pressure is the higher and delta_p is negative.
+            let at_limit = leakage.calculate_volume_flow_rate(-30.0, 1.0);
+            let just_above = leakage.calculate_volume_flow_rate(-30.000001, 1.0);
+
+            // 1.69 * 30**1.04 = 58.0889 l/s outward, so -209.1199 m3/h.
+
+            let expected = -209.1199;
+            assert!((at_limit - expected).abs() < 1e-4);
+            assert!((just_above - at_limit).abs() < 1e-4);
+        }
+
+        #[rstest]
+        fn test_calculate_volume_flow_rate_turbulent_above_the_fitted_limit() {
+            // Test that flow above the fitted range follows the turbulent exponent.
+
+            let leakage = StoppedFanLeakage::new(
+                BackDraughtProtection::ExternalTerminal,
+                ExtractFanDiameter::Diameter150mm,
+                0.0,
+            )
+            .unwrap();
+
+            let at_limit = leakage.calculate_volume_flow_rate(-30.0, 1.0);
+            let quadrupled = leakage.calculate_volume_flow_rate(-120.0, 1.0);
+
+            assert_relative_eq!(quadrupled, 2.0 * at_limit, epsilon = 1e-4);
+            // The fitted exponent of 1.04 would have given nearly four times the flow
+            assert!(quadrupled.abs() < (3.0 * at_limit).abs());
+        }
+
+        #[rstest]
+        fn test_calculate_volume_flow_rate_inward_keeps_its_fitted_exponent() {
+            // Test that inward flow is not continued at the turbulent exponent.
+
+            let leakage = StoppedFanLeakage::new(
+                BackDraughtProtection::ExternalTerminal,
+                ExtractFanDiameter::Diameter150mm,
+                0.0,
+            )
+            .unwrap();
+
+            let inward = leakage.calculate_volume_flow_rate(120.0, 1.0);
+            let expected = 55.6874;
+            assert!((inward - expected).abs() < 1e-4);
+        }
+
+        #[rstest]
+        fn test_calculate_volume_flow_rate_stays_below_the_open_aperture() {
+            // Test that the flow never exceeds what the fan's own aperture could pass.
+            let leakage = StoppedFanLeakage::new(
+                BackDraughtProtection::ExternalTerminal,
+                ExtractFanDiameter::Diameter150mm,
+                0.0,
+            )
+            .unwrap();
+
+            let area = std::f64::consts::PI * (0.150 / 2.0f64).powf(2.0);
+
+            for delta_p in [30.0, 50.0, 100.0, 200.0] {
+                let open_aperture_m3_per_h =
+                    0.67 * area * (2.0 * delta_p / p_a_ref()).sqrt() * 3600.0;
+                let flow = leakage.calculate_volume_flow_rate(-delta_p, 1.0).abs();
+                assert!(
+                    flow < open_aperture_m3_per_h,
+                    "Flow {} should be less than open aperture {}",
+                    flow,
+                    open_aperture_m3_per_h
+                );
+            }
+        }
+
+        #[rstest]
+        fn test_calculate_flow_from_internal_p_outward() {
+            let delta_p = -20.0;
+            let leakage = StoppedFanLeakage::new(
+                BackDraughtProtection::ExternalTerminal,
+                ExtractFanDiameter::Diameter100mm,
+                0.0,
+            )
+            .unwrap();
+
+            let (qm_in, qm_out) = leakage.calculate_flow_from_internal_p(
+                delta_p,
+                1.0,
+                celsius_to_kelvin(5.0).unwrap(),
+                celsius_to_kelvin(20.0).unwrap(),
+            );
+
+            assert_eq!(qm_in, 0.);
+
+            // -39.093016923755286 m3/h at the density of air leaving the zone at 20°C,
+            // 1.204 * 293.15 / 293.15 kg/m3
+            assert_relative_eq!(qm_out, -47.06799237620136, epsilon = 1e-8);
+        }
+
+        #[rstest]
+        fn test_calculate_flow_from_internal_p_inward() {
+            let delta_p = 20.0;
+            let leakage = StoppedFanLeakage::new(
+                BackDraughtProtection::ExternalTerminal,
+                ExtractFanDiameter::Diameter100mm,
+                0.0,
+            )
+            .unwrap();
+
+            let (qm_in, qm_out) = leakage.calculate_flow_from_internal_p(
+                delta_p,
+                1.0,
+                celsius_to_kelvin(5.0).unwrap(),
+                celsius_to_kelvin(20.0).unwrap(),
+            );
+
+            assert_relative_eq!(qm_in, 7.1008138553041045, epsilon = 1e-8);
+            assert_eq!(qm_out, 0.);
         }
     }
 }

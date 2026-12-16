@@ -459,7 +459,8 @@ mod tests {
                     FuelType::Electricity,
                     simulation_time.iter().total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             )),
             "boiler aux",
             simulation_time.step,
@@ -553,8 +554,15 @@ mod tests {
         simulation_time: SimulationTime,
     ) {
         let service_name = "BoilerServiceSpace";
-        let control =
-            SetpointTimeControl::new(vec![None, None], 0, 1., None, None, simulation_time.step);
+        let control = SetpointTimeControl::new(
+            vec![None, None],
+            0,
+            1.,
+            None,
+            None,
+            simulation_time.step,
+            None,
+        );
 
         let boiler_service_result = DirectElectricBoiler::create_service_space_heating(
             Arc::new(RwLock::new(boiler)),
@@ -743,17 +751,8 @@ mod tests {
         assert_eq!(result_b.1, None);
     }
 
-    #[ignore = "usage of mocks in Python, won't replicate for now"]
-    #[rstest]
-    fn test_fuel_demand() {
-        todo!()
-    }
-
-    #[ignore = "usage of mocks in Python, won't replicate for now"]
-    #[rstest]
-    fn test_fuel_demand_with_no_return_feed() {
-        todo!()
-    }
+    // not porting test_fuel_demand, test_fuel_demand_with_no_return_feed or test_calc_auxiliary_energy_with_space_heating yet
+    // as disproportionately difficult due to mocks in Python
 
     #[rstest]
     /// Check boiler electrical consumption
@@ -762,12 +761,6 @@ mod tests {
         assert!(boiler.calc_auxiliary_energy(1, 0.).is_ok())
 
         // Mocks used for second assertion, won't replicate for now
-    }
-
-    #[ignore = "usage of mocks in Python, won't replicate for now"]
-    #[rstest]
-    fn test_calc_auxiliary_energy_with_space_heating() {
-        todo!()
     }
 
     #[rstest]
@@ -831,7 +824,8 @@ mod tests {
             &boiler_data,
             Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.iter().total_steps())
-                    .build(),
+                    .build()
+                    .unwrap(),
             )),
             "boiler aux",
             simulation_time.step,

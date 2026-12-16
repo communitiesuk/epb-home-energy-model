@@ -2162,10 +2162,20 @@ impl HeatPump {
                             source_type,
                         )?;
                     (
-                        max_of_2(
-                            1.0,
-                            lowest_air_flow_rate_in_test_data / throughput_exhaust_air,
-                        ),
+                        // A heat pump tested down to the ventilation system's design flow rate is within
+                        // the range of its test data. The two rates are independent conversions of
+                        // nominally identical flow rates, so a lowest tested rate within tolerance of the
+                        // design rate is taken as equal to it, which stops the range check below flipping
+                        // on a last-bit difference between the two conversions.
+                        if relative_eq!(
+                            lowest_air_flow_rate_in_test_data,
+                            throughput_exhaust_air,
+                            epsilon = 1e-10
+                        ) {
+                            1.0
+                        } else {
+                            1.0f64.max(lowest_air_flow_rate_in_test_data / throughput_exhaust_air)
+                        },
                         Some(f64::default()),
                         test_data_after_interpolation,
                     )
@@ -3045,7 +3055,18 @@ impl HeatPump {
                 || hp_not_cost_effective))
     }
 
-    /// Calculate time available for the current service
+    /// Calculate the compressor time available for the current service.
+    ///
+    /// Services share compressor time on a full-load-equivalent basis: the time
+    /// available is the timestep less the full-load running time booked by every
+    /// service so far, not the clock time each one occupies. The clock times still
+    /// fit within the timestep. Hot water is calculated before space heating in
+    /// each timestep and runs at full load, so its clock time equals the time it
+    /// books. The space heating services share one load ratio, formed in
+    /// calc_energy_input against the time left after hot water, so together their
+    /// clock times fill at most that time.
+    ///
+    /// Returns full-load-equivalent compressor time available to the service, in hours
     fn time_available(
         &self,
         time_start: f64,
@@ -3877,9 +3898,7 @@ impl HeatPump {
         timestep_idx: usize,
     ) -> anyhow::Result<(f64, f64, f64)> {
         // Retrieve control settings for this timestep. The heat pump is treated as on for
-        // space (or water) heating if any of its space (or water) heating services is on;
-        // aggregate across services rather than keeping only the last one, which would
-        // otherwise depend on the order the services happen to be processed in.
+        // space (or water) heating if any of its space (or water) heating services is on.
         let mut heating_profile_on = false;
         let mut water_profile_on = false;
         for service_data in self.service_results.read().iter() {
@@ -6727,6 +6746,7 @@ mod tests {
             simulation_time_for_heat_pump.iter().total_steps(),
         )
         .build()
+        .unwrap()
     }
 
     fn create_boiler(
@@ -7266,7 +7286,8 @@ mod tests {
                 FuelType::Custom,
                 simulation_time_for_heat_pump.iter().total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         );
 
         let input = create_heat_pump_nw_input_from_json();
@@ -7284,15 +7305,32 @@ mod tests {
     }
 
     fn create_setpoint_time_control(schedule: Vec<Option<f64>>) -> Arc<SetpointTimeControl> {
-        SetpointTimeControl::new(schedule, 0, 1., Default::default(), Default::default(), 1.).into()
+        SetpointTimeControl::new(
+            schedule,
+            0,
+            1.,
+            Default::default(),
+            Default::default(),
+            1.,
+            None,
+        )
+        .into()
     }
 
     fn create_setpoint_time_control_setpoint_or_combination(
         schedule: Vec<Option<f64>>,
     ) -> SetpointOrCombinationControl {
         SetpointOrCombinationControl::SetpointTime(
-            SetpointTimeControl::new(schedule, 0, 1., Default::default(), Default::default(), 1.)
-                .into(),
+            SetpointTimeControl::new(
+                schedule,
+                0,
+                1.,
+                Default::default(),
+                Default::default(),
+                1.,
+                None,
+            )
+            .into(),
         )
     }
 
@@ -7401,6 +7439,94 @@ mod tests {
             simulation_time_for_heat_pump,
             None,
         );
+    }
+
+    /// Construct an exhaust air heat pump with every test record at one air flow rate.
+    ///
+    /// Args:
+    /// * `air_flow_rate_tested` - air flow rate of every test record, in m3/h
+    /// * `throughput_exhaust_air` - design flow rate of the ventilation system, in m3/h
+    fn heat_pump_exhaust_air(
+        air_flow_rate_tested: f64,
+        throughput_exhaust_air: f64,
+    ) -> anyhow::Result<HeatPump> {
+        let simulation_time = SimulationTime::new(0., 2., 1.);
+
+        let mut heat_pump_input = create_heat_pump_input_from_json(None, "ExhaustAirMVHR".into());
+        if let HeatSourceWetDetails::HeatPump {
+            ref mut test_data_en14825,
+            ..
+        } = heat_pump_input
+        {
+            *test_data_en14825 = [
+                (TestLetter::A, 40., 10.),
+                (TestLetter::B, 41., 11.),
+                (TestLetter::C, 42., 12.),
+                (TestLetter::D, 43., 13.),
+                (TestLetter::F, 44., 14.),
+            ]
+            .into_iter()
+            .map(
+                |(test_letter, temp_test, capacity)| HeatPumpTestDatumInput {
+                    air_flow_rate: air_flow_rate_tested.into(),
+                    capacity,
+                    cop: 1.,
+                    design_flow_temp: 45.,
+                    eahp_mixed_ext_air_ratio: None,
+                    temp_outlet: 35.,
+                    temp_source: temp_test,
+                    temp_test,
+                    test_letter,
+                },
+            )
+            .collect();
+        }
+
+        let energy_supply = Arc::new(RwLock::new(
+            EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps()).build()?,
+        ));
+
+        HeatPump::new(
+            &heat_pump_input,
+            energy_supply,
+            "HeatPump_auxiliary: hp",
+            simulation_time.step,
+            external_conditions(simulation_time).into(),
+            number_of_zones(),
+            throughput_exhaust_air.into(),
+            None,
+            false,
+            None,
+            None,
+            create_temp_internal_air_fn(22.),
+            &simulation_time.iter(),
+        )
+    }
+
+    #[fixture]
+    fn number_of_zones() -> usize {
+        2
+    }
+
+    #[rstest]
+    /// A heat pump whose lowest tested air flow rate equals the ventilation design flow
+    /// rate is accepted, even when the two differ in the last bit.
+    ///
+    /// 21 l/s converts to 75.6 m3/h as 21 * 3600 / 1000 but to 75.60000000000001 m3/h as
+    /// 21 * 3.6, so the same product and dwelling arrive as these two values depending on
+    /// how each was converted.
+    fn test_init_lowest_tested_flow_rate_equal_to_design_flow_rate() {
+        // Constructing without raising shows the heat pump is within its test data range
+        assert!(heat_pump_exhaust_air(75.60000000000001, 75.6).is_ok());
+    }
+
+    #[rstest]
+    /// A heat pump whose lowest tested air flow rate exceeds the ventilation design flow
+    /// rate by more than floating-point tolerance is still rejected.
+    fn test_init_lowest_tested_flow_rate_just_above_design_flow_rate() {
+        // 0.000001 m3/h above the design rate is far beyond floating-point noise, so the
+        // tolerance that accepts the equal case must not accept this one
+        assert!(heat_pump_exhaust_air(75.600001, 75.6).is_err());
     }
 
     #[rstest]
@@ -8442,6 +8568,7 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 simulation_time_for_heat_pump.step,
+                None,
             )
             .into(),
         );
@@ -8544,6 +8671,7 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 simulation_time_for_heat_pump.step,
+                None,
             )
             .into(),
         );
@@ -8699,6 +8827,7 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 simulation_time_for_heat_pump.step,
+                None,
             )
             .into(),
         );
@@ -8777,6 +8906,7 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 simulation_time_for_heat_pump.step,
+                None,
             )
             .into(),
         );
@@ -9732,6 +9862,7 @@ mod tests {
             Default::default(),
             Default::default(),
             1.0,
+            None,
         );
         let boiler_service_space = Arc::new(Mutex::new(Boiler::create_service_space_heating(
             boiler.clone(),
@@ -10225,6 +10356,7 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 1.0,
+                None,
             )
             .into(),
         );
@@ -10948,6 +11080,7 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 1.0,
+                None,
             )
             .into(),
         );
@@ -12722,7 +12855,7 @@ mod tests {
             create_heat_pump_hw_only_with_defaults(None, None, None, simulation_time_for_heat_pump);
         // rough equivalent to an on-off control that is always off, which is not legal under typing defined in upstream Python so not legal here
         let control_min = ControlSetPoint::SetpointTime(
-            SetpointTimeControl::new(vec![None, None, None], 0, 1.0, None, None, 1.0).into(),
+            SetpointTimeControl::new(vec![None, None, None], 0, 1.0, None, None, 1.0, None).into(),
         );
         let control_max = control_min.clone();
         heat_pump.control = RangeTimeControl::new(
@@ -12765,6 +12898,7 @@ mod tests {
             None,
             None,
             1.0,
+            None,
         )));
         let control_max = control_min.clone();
         heat_pump.control = RangeTimeControl::new(

@@ -109,10 +109,12 @@ mod tests {
             None,
             None,
             1.0,
+            None,
         );
         let energy_supply = Arc::new(RwLock::new(
             EnergySupplyBuilder::new(FuelType::Electricity, simulation_time.iter().total_steps())
-                .build(),
+                .build()
+                .unwrap(),
         ));
         let energy_supply_conn = EnergySupply::connection(energy_supply.clone(), "aircon").unwrap();
         (

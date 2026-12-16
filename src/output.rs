@@ -1,11 +1,15 @@
 use crate::corpus::{NumberOrDivisionByZero, ResultsAnnual, ResultsPerTimestep};
 use crate::{EnergySupplyStatKey, StringOrNumber};
 use arcstr::ArcStr;
+#[cfg(test)]
+use field_count::FieldCount;
 use indexmap::IndexMap;
 use itertools::Itertools;
 use serde::{Deserialize, Serialize};
 use serde_enum_str::{Deserialize_enum_str, Serialize_enum_str};
 use std::borrow::Cow;
+#[cfg(test)]
+use strum_macros::{EnumCount as EnumCountMacro, EnumIter};
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct OutputStatic {
@@ -26,6 +30,7 @@ pub struct OutputStatic {
 /// Zone output data. Each field is keyed by zone name.
 /// These fields names are used in the core output file (substituting " " for "_")
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(FieldCount))]
 pub struct OutputZoneData {
     // NB: Field order is important as it affects the output files.
     /// Internal gains (unit: W)
@@ -38,12 +43,37 @@ pub struct OutputZoneData {
     pub internal_air_temp: IndexMap<ArcStr, Vec<f64>>,
     /// Space heat demand (unit: kWh)
     pub space_heat_demand: IndexMap<ArcStr, Vec<f64>>,
-    /// Space cool demand (unit: kWh)
+    /// Space cool demand, as a negative value (unit: kWh)
     pub space_cool_demand: IndexMap<ArcStr, Vec<f64>>,
+    /// Space heat demand still required to reach the heating setpoint once the output of every
+    /// heating and cooling system serving the zone has been applied. Counted only while a heating
+    /// system is in its required heating period, so setback and advanced start periods are excluded
+    /// (unit: kWh)
+    pub space_heat_demand_unmet: IndexMap<ArcStr, Vec<f64>>,
+    /// Space cool demand still required to reach the cooling setpoint once the output of every
+    /// heating and cooling system serving the zone has been applied, as a positive magnitude.
+    /// Counted only while a cooling system is in its required cooling period, so setback and
+    /// advanced start periods are excluded (unit: kWh)
+    pub space_cool_demand_unmet: IndexMap<ArcStr, Vec<f64>>,
+    /// Unmet space heat demand counted only where it rises from the previous timestep, so that a
+    /// shortfall lasting several timesteps is counted once rather than in each of them. This is a
+    /// lower bound on the energy needed to hold the setpoint: while a shortfall persists without
+    /// deepening, nothing is counted, though holding the setpoint would still call for energy in
+    /// each of those timesteps. space_heat_demand_unmet, and the _unmet_demand energy supply that
+    /// accumulates it, count such a shortfall again in every timestep it lasts (unit: kWh)
+    pub space_heat_demand_unmet_incremental: IndexMap<ArcStr, Vec<f64>>,
+    /// Unmet space cool demand counted only where it rises from the previous timestep, so that a
+    /// shortfall lasting several timesteps is counted once rather than in each of them, as a
+    /// positive magnitude. This is a lower bound on the energy needed to hold the setpoint: while
+    /// a shortfall persists without deepening, nothing is counted, though holding the setpoint
+    /// would still call for energy in each of those timesteps. space_cool_demand_unmet, and the
+    /// _unmet_demand energy supply that accumulates it, count such a shortfall again in every
+    /// timestep it lasts (unit: kWh)
+    pub space_cool_demand_unmet_incremental: IndexMap<ArcStr, Vec<f64>>,
 }
 
 impl OutputZoneData {
-    pub(crate) fn ordered_values_for_zone(&self, zone: &str) -> [&[f64]; 6] {
+    pub(crate) fn ordered_values_for_zone(&self, zone: &str) -> [&[f64]; 10] {
         [
             &self.internal_gains[zone],
             &self.solar_gains[zone],
@@ -51,6 +81,10 @@ impl OutputZoneData {
             &self.internal_air_temp[zone],
             &self.space_heat_demand[zone],
             &self.space_cool_demand[zone],
+            &self.space_heat_demand_unmet[zone],
+            &self.space_cool_demand_unmet[zone],
+            &self.space_heat_demand_unmet_incremental[zone],
+            &self.space_cool_demand_unmet_incremental[zone],
         ]
     }
 }
@@ -62,6 +96,10 @@ pub(crate) const OUTPUT_ZONE_DATA_FIELD_HEADINGS: &[&str] = &[
     "internal air temp",
     "space heat demand",
     "space cool demand",
+    "space heat demand unmet",
+    "space cool demand unmet",
+    "space heat demand unmet incremental",
+    "space cool demand unmet incremental",
 ];
 
 /// Contains the output timeseries for the heating and cooling systems, respectively.
@@ -75,6 +113,7 @@ pub struct OutputHeatingCoolingSystem {
 
 /// Hot water systems data for every time step.
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(FieldCount))]
 pub struct OutputHotWaterSystems {
     // NB: Field order is important as it affects the output files.
     // Each field's alias is the heading to use in the core output CSV.
@@ -97,6 +136,7 @@ pub struct OutputHotWaterSystems {
 }
 
 #[derive(Clone, Copy, Deserialize_enum_str, Debug, Eq, Hash, PartialEq, Serialize_enum_str)]
+#[cfg_attr(test, derive(EnumCountMacro, EnumIter))]
 pub(crate) enum OutputHotWaterSystemsAlias {
     #[serde(rename = "hot water volume required from hot water source")]
     VolumeRequired,
@@ -225,8 +265,18 @@ pub struct OutputEmitters {
 /// The raw HEM Core outputs, from Corpus::run()
 ///
 /// For the _unmet_demand energy supply object, end-uses are:
-///        - space heating or cooling per zone, where the naming convention is _unmet_demand: [zone name from input]
-///       - water heating unmet demand, where the naming convention is _unmet_demand: [hot water source names from input]
+///   - space heating or cooling per zone, where the naming convention is _unmet_demand: [zone name from input]
+///   - water heating unmet demand, where the naming convention is _unmet_demand: [hot water source names from input]
+///
+/// The per-zone end-use combines unmet heating and unmet cooling in one figure. The two are
+/// reported separately as the space_heat_demand_unmet and space_cool_demand_unmet fields of
+/// zone_data.
+///
+/// The _unmet_demand energy supply accumulates those per-timestep figures as they stand. A
+/// shortfall that persists is recorded again in every timestep it lasts, so the accumulated
+/// figure counts the same deficit repeatedly and grows as the simulation timestep shortens.
+/// The space_heat_demand_unmet_incremental and space_cool_demand_unmet_incremental fields of
+/// zone_data hold the same series with that repetition removed.
 ///
 /// For all other energy supplies, end-use names refer to specific systems or appliances specified in the input file.
 #[derive(Debug, Deserialize, Serialize)]
@@ -310,6 +360,7 @@ pub struct OutputSummaryPeakElectricityConsumption {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(FieldCount))]
 pub struct OutputSummaryEnergySupply {
     /// All energy generated on site (unit: kWh)
     pub generation: f64,
@@ -372,8 +423,15 @@ pub struct OutputSummary {
     pub total_floor_area: f64,
     /// Space heating demand total (unit: kWh)
     pub space_heat_demand_total: f64,
-    /// Space cooling demand total (unit: kWh)
+    /// Space cooling demand total, as a negative value (unit: kWh)
     pub space_cool_demand_total: f64,
+    /// Unmet space heating demand counted only where it rises between timesteps, total. A lower
+    /// bound on the energy needed to hold the heating setpoint (unit: kWh)
+    pub space_heat_demand_unmet_incremental_total: f64,
+    /// Unmet space cooling demand counted only where it rises between timesteps, total, as a
+    /// positive magnitude. A lower bound on the energy needed to hold the cooling setpoint
+    /// (unit: kWh)
+    pub space_cool_demand_unmet_incremental_total: f64,
     pub electricity_peak_consumption: OutputSummaryPeakElectricityConsumption,
     pub energy_supply: IndexMap<ArcStr, OutputSummaryEnergySupply>,
     /// Delivered energy summary, total energy per fuel and end-use (unit: kWh)
@@ -388,9 +446,22 @@ impl OutputSummary {
         self.space_heat_demand_total / self.total_floor_area
     }
 
-    /// Space cooling demand total per floor-area (unit: kWh/m²)
+    /// Space cooling demand total per floor-area, as a negative value (unit: kWh/m²)
     pub(crate) fn space_cool_demand_by_floor_area(&self) -> f64 {
         self.space_cool_demand_total / self.total_floor_area
+    }
+
+    /// Unmet space heating demand counted only where it rises between timesteps, per floor-area.
+    /// A lower bound on the energy needed to hold the heating setpoint (unit: kWh/m²)
+    pub(crate) fn space_heat_demand_unmet_incremental_total_by_floor_area(&self) -> f64 {
+        self.space_heat_demand_unmet_incremental_total / self.total_floor_area
+    }
+
+    /// Unmet space cooling demand counted only where it rises between timesteps, per floor-area,
+    /// as a positive magnitude. A lower bound on the energy needed to hold the cooling setpoint
+    /// (unit: kWh/m²)
+    pub(crate) fn space_cool_demand_unmet_incremental_total_by_floor_area(&self) -> f64 {
+        self.space_cool_demand_unmet_incremental_total / self.total_floor_area
     }
 
     pub(crate) fn delivered_energy_by_floor_area(&self) -> IndexMap<ArcStr, IndexMap<ArcStr, f64>> {
@@ -439,6 +510,8 @@ mod tests {
             total_floor_area: 0.0,
             space_heat_demand_total: 0.0,
             space_cool_demand_total: 0.0,
+            space_heat_demand_unmet_incremental_total: 0.0,
+            space_cool_demand_unmet_incremental_total: 0.0,
             electricity_peak_consumption: OutputSummaryPeakElectricityConsumption {
                 peak: 0.0,
                 index: 0,
@@ -478,6 +551,36 @@ mod tests {
             base_summary.space_cool_demand_total = space_cool_demand_total;
             assert_relative_eq!(
                 base_summary.space_cool_demand_by_floor_area(),
+                expected,
+                epsilon = 1e-7
+            );
+        }
+
+        let space_heat_demand_unmet_incremental_data = [(100.0, 90.0, 0.9)];
+
+        for (total_floor_area, space_heat_demand_unmet_incremental_total, expected) in
+            space_heat_demand_unmet_incremental_data
+        {
+            base_summary.total_floor_area = total_floor_area;
+            base_summary.space_heat_demand_unmet_incremental_total =
+                space_heat_demand_unmet_incremental_total;
+            assert_relative_eq!(
+                base_summary.space_heat_demand_unmet_incremental_total_by_floor_area(),
+                expected,
+                epsilon = 1e-7
+            );
+        }
+
+        let space_cool_demand_unmet_incremental_data = [(50.0, 15.0, 0.3)];
+
+        for (total_floor_area, space_cool_demand_unmet_incremental_total, expected) in
+            space_cool_demand_unmet_incremental_data
+        {
+            base_summary.total_floor_area = total_floor_area;
+            base_summary.space_cool_demand_unmet_incremental_total =
+                space_cool_demand_unmet_incremental_total;
+            assert_relative_eq!(
+                base_summary.space_cool_demand_unmet_incremental_total_by_floor_area(),
                 expected,
                 epsilon = 1e-7
             );
@@ -536,6 +639,53 @@ mod tests {
             base_summary.total_floor_area = total_floor_area;
             base_summary.delivered_energy = delivered_energy;
             assert_eq!(base_summary.delivered_energy_by_floor_area(), expected);
+        }
+    }
+
+    mod check_collection_methods_reflect_all_fields {
+        use super::*;
+        use field_count::FieldCount;
+        use strum::IntoEnumIterator;
+
+        /// a set of checks that methods on structs that return e.g. all the fields of a struct
+        /// actually always return the all the fields (by count)
+
+        #[test]
+        fn test_output_zone_data_all_fields_have_correct_count() {
+            let fields = OutputZoneData::field_count();
+
+            let zone = arcstr::literal!("zone");
+
+            let data = OutputZoneData {
+                internal_gains: [(zone.clone(), Default::default())].into(),
+                solar_gains: [(zone.clone(), Default::default())].into(),
+                operative_temp: [(zone.clone(), Default::default())].into(),
+                internal_air_temp: [(zone.clone(), Default::default())].into(),
+                space_heat_demand: [(zone.clone(), Default::default())].into(),
+                space_cool_demand: [(zone.clone(), Default::default())].into(),
+                space_heat_demand_unmet: [(zone.clone(), Default::default())].into(),
+                space_cool_demand_unmet: [(zone.clone(), Default::default())].into(),
+                space_heat_demand_unmet_incremental: [(zone.clone(), Default::default())].into(),
+                space_cool_demand_unmet_incremental: [(zone.clone(), Default::default())].into(),
+            };
+            assert_eq!(fields, data.ordered_values_for_zone(&zone).len());
+            assert_eq!(fields, OUTPUT_ZONE_DATA_FIELD_HEADINGS.len());
+        }
+
+        #[test]
+        fn test_key_for_every_energy_supply_stat() {
+            assert_eq!(
+                EnergySupplyStatKey::iter().count(),
+                OutputSummaryEnergySupply::field_count()
+            );
+        }
+
+        #[test]
+        fn test_hot_water_system_aliases_align_to_field_counts() {
+            assert_eq!(
+                OutputHotWaterSystemsAlias::iter().count(),
+                OutputHotWaterSystems::field_count()
+            );
         }
     }
 }

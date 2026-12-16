@@ -62,7 +62,7 @@ impl HeatNetworkServiceWaterDirect {
     /// Demand energy for hot water (in kWh) from the heat network
     pub(crate) fn demand_hot_water(
         &self,
-        usage_events: Vec<WaterEventResult>,
+        usage_events: &[WaterEventResult],
         simtime: Timestep,
     ) -> anyhow::Result<f64> {
         let mut energy_demand = 0.;
@@ -533,7 +533,8 @@ mod tests {
                     FuelType::Electricity,
                     two_len_simulation_time.iter().total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             )),
             "aux".into(),
             "distro_losses".into(),
@@ -584,7 +585,8 @@ mod tests {
             FuelType::Custom,
             two_len_simulation_time.iter().total_steps(),
         )
-        .build();
+        .build()
+        .unwrap();
         let energy_supply_conn_name_auxiliary = "heat_network_auxiliary";
         let energy_supply_conn_name_building_level_distribution_losses =
             "HeatNetwork_building_level_distribution_losses";
@@ -671,7 +673,7 @@ mod tests {
         for (t_idx, t_it) in two_len_simulation_time.iter().enumerate() {
             assert_relative_eq!(
                 heat_network_service_water_direct
-                    .demand_hot_water(usage_events[t_idx].clone(), t_it)
+                    .demand_hot_water(&usage_events[t_idx], t_it)
                     .unwrap(),
                 expected_demand[t_idx],
                 max_relative = 1e-3
@@ -713,7 +715,7 @@ mod tests {
     ) {
         assert_eq!(
             heat_network_service_water_direct
-                .demand_hot_water(vec![], two_len_simulation_time.iter().current_iteration())
+                .demand_hot_water(&[], two_len_simulation_time.iter().current_iteration())
                 .unwrap(),
             0.
         );
@@ -725,7 +727,8 @@ mod tests {
             FuelType::Custom,
             two_len_simulation_time.iter().total_steps(),
         )
-        .build();
+        .build()
+        .unwrap();
         let energy_supply_conn_name_auxiliary = "heat_network_auxiliary";
         let energy_supply_conn_name_building_level_distribution_losses =
             "HeatNetwork_building_level_distribution_losses";
@@ -1025,7 +1028,8 @@ mod tests {
             FuelType::MainsGas,
             three_len_simulation_time.iter().total_steps(),
         )
-        .build();
+        .build()
+        .unwrap();
         let energy_supply_conn_name_auxiliary = "Boiler_auxiliary";
         let energy_supply_conn_name_building_level_distribution_losses =
             "HeatNetwork_building_level_distribution_losses";
@@ -1060,6 +1064,7 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 three_len_simulation_time.step,
+                None,
             )
             .into(),
         );
@@ -1151,7 +1156,8 @@ mod tests {
                 FuelType::Custom,
                 two_len_simulation_time.iter().total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ))
     }
 
@@ -1308,6 +1314,7 @@ mod tests {
                     Default::default(),
                     Default::default(),
                     three_len_simulation_time.step,
+                    None,
                 )
                 .into(),
             ),

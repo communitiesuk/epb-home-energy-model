@@ -1,32 +1,37 @@
 Energy Demand Summary
 ,,Total
-Space heat demand,kWh/m2,0.5477258322
-Space cool demand,kWh/m2,-0.01007278678
+Space heat demand,kWh/m2,0.5480858848
+Space cool demand,kWh/m2,-0.01007805804
+
+Unmet Demand Summary
+,,Total
+Space heat demand unmet incremental,kWh/m2,0.0
+Space cool demand unmet incremental,kWh/m2,0.0
 
 Energy Supply Summary
 ,kWh,timestep,month,day,hour of day
-Peak consumption (electricity),4.232773324,257,JAN,6,8.5
+Peak consumption (electricity),4.234097392,257,JAN,6,8.5
 
-,Total,_unmet_demand,_energy_from_environment,mains elec,mains gas
-Consumption,kWh,9.983378116,0.0,169.4898905,5.503545949
+,,_unmet_demand,_energy_from_environment,mains elec,mains gas
+Consumption,kWh,9.983378116,0.0,169.516943,5.503545949
 Generation,kWh,0.0,0.0,31.25243931,0.0
-Generation to consumption (immediate excl. diverter),kWh,0.0,0.0,13.24609691,0.0
-Generation to storage,kWh,0.0,0.0,9.84647348,0.0
+Generation to consumption (immediate excl. diverter),kWh,0.0,0.0,13.24537078,0.0
+Generation to storage,kWh,0.0,0.0,9.846451237,0.0
 Generation to diverter,kWh,0.0,0.0,0.0,0.0
-Generation to grid,kWh,0.0,0.0,8.159868925,0.0
+Generation to grid,kWh,0.0,0.0,8.160617299,0.0
 Generation curtailed (export limited),kWh,0.0,0.0,0.0,0.0
 Storage to grid,kWh,0.0,0.0,0.0,0.0
-Storage to consumption,kWh,0.0,0.0,7.877178784,0.0
+Storage to consumption,kWh,0.0,0.0,7.877160989,0.0
 Grid to storage,kWh,0.0,0.0,0.0,0.0
-Grid to consumption,kWh,9.983378116,0.0,148.3666148,5.503545949
-Total gross import,kWh,9.983378116,0.0,148.3666148,5.503545949
-Total gross export,kWh,0.0,0.0,-8.159868925,0.0
-Net import,kWh,9.983378116,0.0,140.2067458,5.503545949
+Grid to consumption,kWh,9.983378116,0.0,148.3944112,5.503545949
+Total gross import,kWh,9.983378116,0.0,148.3944112,5.503545949
+Total gross export,kWh,0.0,0.0,-8.160617299,0.0
+Net import,kWh,9.983378116,0.0,140.2337939,5.503545949
 Storage round-trip efficiency,ratio,DIV/0,DIV/0,0.8,DIV/0
 
 Delivered Energy Summary
 Delivered energy by end-use (below) and fuel (right) [kWh/m2],total,_energy_from_environment,mains elec,mains gas
-total,2.336984995,0.0,2.263486785,0.07349820979
+total,2.337346273,0.0,2.263848063,0.07349820979
 mechvent1,2.242111178e-06,0,2.242111178e-06,0
 Microwave,0.01201315823,0,0.01201315823,0
 Kettle,0.02262037211,0,0.02262037211,0
@@ -39,9 +44,9 @@ Clothes_washing,0.07098916681,0,0.07098916681,0
 Dishwasher,0.05315282243,0,0.05315282243,0
 lighting,0.1398654045,0,0.1398654045,0
 immersion,0.8360137177,0,0.8360137177,0
-space_heat_system_livingroom,0.1047270943,0,0.1047270943,0
-space_heat_system_restofdwelling,0.442998738,0,0.442998738,0
-space_cool_system_livingroom,0.002342508553,0,0.002342508553,0
+space_heat_system_livingroom,0.1048432567,0,0.1048432567,0
+space_heat_system_restofdwelling,0.4432426281,0,0.4432426281,0
+space_cool_system_livingroom,0.002343734428,0,0.002343734428,0
 space_cool_system_restofdwelling,0.0,0,0.0,0
 Hobs,0.07349820979,0,0,0.07349820979
 

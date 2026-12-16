@@ -2,6 +2,7 @@ use crate::compare_floats::min_of_2;
 use crate::compare_floats::min_of_3;
 use crate::core::energy_supply::energy_supply::EnergySupplyConnection;
 use crate::input::InverterType;
+use approx::relative_eq;
 
 /// An object to represent an inverter.  Although primarily for PV systems this may have other uses e.g. wind turbine
 #[derive(Debug, Clone)]
@@ -66,7 +67,7 @@ impl Inverter {
         // equation was estimated based on graph from
         // https://www.researchgate.net/publication/260286647_Performance_of_PV_inverters figure 9
 
-        if ratio_of_rated_output == 0. {
+        if relative_eq!(ratio_of_rated_output, 0., epsilon = 1e-10) {
             0.
         } else {
             // Empirical efficiency curve fit primarily based on SMA Sunny Boy inverters (largest market share 2018)

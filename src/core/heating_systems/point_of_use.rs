@@ -43,7 +43,7 @@ impl PointOfUse {
 
     pub fn demand_hot_water(
         &self,
-        usage_events: Vec<WaterEventResult>,
+        usage_events: &[WaterEventResult],
         timestep: Timestep,
     ) -> anyhow::Result<f64> {
         let mut water_energy_demand = 0.;
@@ -114,7 +114,9 @@ mod tests {
 
     #[fixture]
     fn energy_supply(simtime: SimulationTime) -> EnergySupply {
-        EnergySupplyBuilder::new(FuelType::Electricity, simtime.iter().total_steps()).build()
+        EnergySupplyBuilder::new(FuelType::Electricity, simtime.iter().total_steps())
+            .build()
+            .unwrap()
     }
 
     #[fixture]
@@ -161,7 +163,7 @@ mod tests {
 
         assert_relative_eq!(
             point_of_use
-                .demand_hot_water(usage_events, simulation_time_iterator.current_iteration())
+                .demand_hot_water(&usage_events, simulation_time_iterator.current_iteration())
                 .unwrap(),
             2.7893333333333334
         );
@@ -171,7 +173,7 @@ mod tests {
 
         assert_relative_eq!(
             point_of_use
-                .demand_hot_water(usage_events, simulation_time_iterator.current_iteration())
+                .demand_hot_water(&usage_events, simulation_time_iterator.current_iteration())
                 .unwrap(),
             0.
         );

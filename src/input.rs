@@ -12,6 +12,7 @@ use educe::Educe;
 use indexmap::{IndexMap, IndexSet};
 use itertools::Itertools;
 use monostate::MustBe;
+use ordered_float::OrderedFloat;
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -24,7 +25,7 @@ use serde_valid::validation::{Error, ObjectErrors, PropertyErrorsMap, VecErrors}
 use serde_valid::{MinimumError, Validate};
 use serde_with::skip_serializing_none;
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::{Debug, Display, Formatter};
 use std::hash::Hash;
 use std::ops::Index;
@@ -39,6 +40,7 @@ const HOURS_IN_YEAR: usize = 8760;
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 #[validate(custom = validate_shower_waste_water_heat_recovery_systems)]
 #[validate(custom = validate_exhaust_air_heat_pump_ventilation_compatibility)]
+#[validate(custom = validate_heat_pump_services_temp_flow_limit_upper)]
 #[validate(custom = validate_time_series)]
 #[validate(custom = validate_smart_appliance_control_names)]
 #[validate(custom = validate_zone_processing_order)]
@@ -295,6 +297,106 @@ fn validate_exhaust_air_heat_pump_ventilation_compatibility(
     Ok(())
 }
 
+/// Require an upper flow temperature limit on every service a heat pump provides.
+///
+/// A heat pump needs the upper flow temperature limit to determine its capacity and
+/// efficiency for both hot water and wet distribution space heating, but the field is
+/// optional on those services because other heat source types do not use it. Rejecting
+/// its omission here gives an error naming the service, rather than a failure partway
+/// through building the project. All omissions are reported together.
+fn validate_heat_pump_services_temp_flow_limit_upper(
+    input: &Input,
+) -> Result<(), serde_valid::validation::Error> {
+    let heat_pump_names: Vec<ArcStr> = input
+        .heat_source_wet
+        .iter()
+        .flatten()
+        .flat_map(|(name, heat_source)| {
+            matches!(heat_source, HeatSourceWetDetails::HeatPump { .. }).then_some(name.clone())
+        })
+        .collect();
+
+    if heat_pump_names.is_empty() {
+        return Ok(());
+    }
+
+    let mut omissions: Vec<ArcStr> = Default::default();
+
+    let mut tanks: Vec<(ArcStr, ArcStr, IndexMap<ArcStr, HotWaterHeatSource>)> = input
+        .hot_water_source
+        .iter()
+        .flat_map(|(tank_name, tank)| match tank {
+            HotWaterSourceDetails::StorageTank {
+                details: StorageTankDetails { heat_source, .. },
+            }
+            | HotWaterSourceDetails::SmartHotWaterTank {
+                details: SmartHotWaterTankDetails { heat_source, .. },
+            } => Some((
+                arcstr::literal!("HotWaterSource"),
+                tank_name.clone(),
+                heat_source.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    tanks.extend(
+        input
+            .pre_heated_water_source
+            .iter()
+            .map(|(tank_name, tank)| {
+                (
+                    arcstr::literal!("PreHeatedWaterSource"),
+                    tank_name.clone(),
+                    tank.heat_source().clone(),
+                )
+            }),
+    );
+
+    for (container, tank_name, heat_sources) in tanks {
+        for (heat_source_name, heat_source) in heat_sources {
+            if let HotWaterHeatSource::ServiceWaterRegular {
+                name,
+                temp_flow_limit_upper: None,
+                ..
+            } = &heat_source
+            {
+                if heat_pump_names.contains(name) {
+                    omissions.push(arcstr::format!("{container}['{tank_name}'].HeatSource['{heat_source_name}'] (heat pump '{name}')"));
+                }
+            }
+        }
+    }
+
+    for (system_name, system) in input.space_heat_system.iter().flatten() {
+        if let SpaceHeatSystemDetails::WetDistribution {
+            heat_source:
+                SpaceHeatSystemHeatSource {
+                    name,
+                    temp_flow_limit_upper: None,
+                },
+            ..
+        } = system
+        {
+            if heat_pump_names.contains(name) {
+                omissions.push(arcstr::format!(
+                    "SpaceHeatSystem['{system_name}'].HeatSource (heat pump '{name}')"
+                ));
+            }
+        }
+    }
+
+    if !omissions.is_empty() {
+        return custom_validation_error(
+            format!(
+                "temp_flow_limit_upper is required where the heat source is a heat pump, but is missing from: {}",
+                omissions.join("; ")
+            ),
+        );
+    }
+
+    Ok(())
+}
+
 fn validate_time_series(input: &Input) -> Result<(), serde_valid::validation::Error> {
     let Input {
         cold_water_source,
@@ -458,13 +560,13 @@ fn validate_energy_supply_fuel_compatibility(
 
         let check_tank_heat_sources = |container: &str,
                                        tank_key: &str,
-                                       heat_sources: &IndexMap<ArcStr, HeatSource>|
+                                       heat_sources: &IndexMap<ArcStr, HotWaterHeatSource>|
          -> Result<(), serde_valid::validation::Error> {
             for (hs_key, hs) in heat_sources {
                 let path_key = &[tank_key, ".HeatSource.", hs_key];
                 let mut check = check.lock();
                 match hs {
-                    HeatSource::ImmersionHeater { energy_supply, .. } => check(
+                    HotWaterHeatSource::ImmersionHeater { energy_supply, .. } => check(
                         container,
                         path_key,
                         "ImmersionHeater",
@@ -473,7 +575,7 @@ fn validate_energy_supply_fuel_compatibility(
                         &ELECTRIC_FUELS,
                         &[],
                     )?,
-                    HeatSource::SolarThermalSystem { energy_supply, .. } => check(
+                    HotWaterHeatSource::SolarThermalSystem { energy_supply, .. } => check(
                         container,
                         path_key,
                         "SolarThermalSystem",
@@ -482,7 +584,7 @@ fn validate_energy_supply_fuel_compatibility(
                         &ELECTRIC_FUELS,
                         &[],
                     )?,
-                    HeatSource::HeatPumpHotWaterOnly { energy_supply, .. } => check(
+                    HotWaterHeatSource::HeatPumpHotWaterOnly { energy_supply, .. } => check(
                         container,
                         path_key,
                         "HeatPumpHotWaterOnly",
@@ -899,7 +1001,8 @@ pub struct ExternalConditionsInput {
     #[validate(maximum = 180.)]
     pub(crate) longitude: Option<f64>,
 
-    /// Data splitting the ground plane into segments (8-36) and giving height and distance to shading objects surrounding the building
+    /// Data splitting the ground plane into segments (8-36), each giving the type, height above
+    /// ground level and horizontal distance of the shading objects it contains
     #[validate]
     pub(crate) shading_segments: Option<Vec<ShadingSegment>>,
 
@@ -1044,9 +1147,11 @@ pub(crate) struct InternalGainsDetails {
     #[validate(minimum = 0)]
     #[validate(maximum = 365)]
     pub(crate) start_day: u32,
+
     #[validate(exclusive_minimum = 0.)]
     #[validate(maximum = 24.)]
     pub(crate) time_series_step: f64,
+
     pub(crate) schedule: NumericSchedule,
 }
 
@@ -1513,20 +1618,31 @@ impl StorageTankType {
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct ElectricBattery {
-    /// The maximum capacity of the battery (unit: kWh)
+    /// Usable energy storage capacity of the battery when new, after any reserve held back by the
+    /// battery management system or inverter, rather than its nominal capacity. The battery may be
+    /// discharged to empty within this capacity (unit: kWh)
     #[validate(exclusive_minimum = 0.)]
     pub capacity: f64,
 
-    /// Charge/discharge round trip efficiency of battery system (greater than 0, up to 1)
+    /// Charge/discharge round-trip efficiency of the battery system at the AC system level,
+    /// measured at the household electricity meter (consistent with IEC 62933-2-1). Must include
+    /// all conversion losses including power electronics (rectifier and inverter). DC terminal
+    /// efficiency figures (e.g. IEC 61427-2) are not suitable — they exclude power electronics
+    /// losses of approximately 5-10 percentage points. (greater than 0, up to 1)
     #[validate(exclusive_minimum = 0.)]
     #[validate(maximum = 1.)]
     pub charge_discharge_efficiency_round_trip: f64,
 
-    /// The starting age of the battery (in years)
+    /// The starting age of the battery (in years). State of health declines linearly with age;
+    /// an age old enough to take state of health to zero leaves the battery with no usable capacity
+    /// and unable to charge or discharge.
     #[validate(minimum = 0.)]
     pub battery_age: f64,
 
-    /// The maximum charge rate one way trip the battery allows (unit: kW)
+    /// Charging power below which the battery accepts no charge from on-site generation. When the
+    /// surplus available to charge the battery is below this figure, none of it is accepted in that
+    /// timestep. In a timestep where the battery is charging from the grid, the limit applies to
+    /// neither the grid electricity nor the on-site generation (unit: kW)
     #[validate(minimum = 0.)]
     pub minimum_charge_rate_one_way_trip: f64,
 
@@ -1608,6 +1724,7 @@ pub(crate) type ExtraControls = IndexMap<ArcStr, ControlDetails>;
 /// Control schedule configuration for heating and energy systems.
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
+#[cfg_attr(test, derive(Default))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub struct Control {
     #[serde(rename = "hw timer")]
@@ -1677,6 +1794,15 @@ pub(crate) enum ControlDetails {
     },
     #[serde(rename = "SetpointTimeControl")]
     SetpointTimer {
+        /// How long before heating period the system should switch on (unit: hours)
+        #[validate(minimum = 0.)]
+        advanced_start: Option<f64>,
+
+        /// Direction of setpoint change that advanced start also anticipates once a setpoint is
+        /// scheduled, by moving to the new setpoint up to advanced_start hours ahead of the change.
+        /// If omitted, advanced start anticipates only the start of a scheduled period
+        anticipate_setpoint_change: Option<SetpointChangeDirection>,
+
         /// First day of the time series, day of the year, 0 to 365
         #[validate(minimum = 0)]
         #[validate(maximum = 365)]
@@ -1686,10 +1812,6 @@ pub(crate) enum ControlDetails {
         #[validate(minimum = 0.)]
         #[validate(maximum = 24.)]
         time_series_step: f64,
-
-        /// How long before heating period the system should switch on (unit: hours)
-        #[validate(minimum = 0.)]
-        advanced_start: Option<f64>,
 
         /// list of float values (one entry per hour)
         schedule: NumericSchedule,
@@ -1756,6 +1878,14 @@ pub(crate) enum ControlDetails {
         /// Setpoint schedule for upper values with one entry per timestep
         schedule_upper: NumericScheduleOrControlReference,
     },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize_enum_str, PartialEq, Serialize_enum_str)]
+#[cfg_attr(test, derive(Eq, Hash))]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum SetpointChangeDirection {
+    Rising,
+    Falling,
 }
 
 const fn default_charge_calc_time() -> f64 {
@@ -1912,9 +2042,9 @@ fn validate_length_minimum<const T: usize>(
         })
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize_enum_str, PartialEq, Serialize_enum_str)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[serde(deny_unknown_fields, rename_all = "UPPERCASE")]
+#[serde(rename_all = "UPPERCASE")]
 pub(crate) enum ControlCombinationOperation {
     And,
     Or,
@@ -2119,8 +2249,9 @@ pub enum CombiKeepHotFuel {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Validate, PartialEq)]
+#[validate(custom = validate_heat_source_positions)]
 #[validate(custom = check_integral_heat_exchanger_for_storage_tank)]
-#[validate(custom = validate_heatsource)]
+#[validate(custom = validate_heat_source)]
 pub struct StorageTankDetails {
     #[serde(rename = "ColdWaterSource")]
     pub(crate) cold_water_source: ArcStr,
@@ -2128,7 +2259,7 @@ pub struct StorageTankDetails {
     /// Map of heating systems connected to the storage tank
     #[serde(rename = "HeatSource")]
     #[validate(custom = validate_map)]
-    pub(crate) heat_source: IndexMap<ArcStr, HeatSource>,
+    pub(crate) heat_source: IndexMap<ArcStr, HotWaterHeatSource>,
 
     /// Measured standby losses due to cylinder insulation at standardised conditions (unit: kWh/24h)
     #[validate(exclusive_minimum = 0.)]
@@ -2158,8 +2289,9 @@ impl StorageTankDetails {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, Validate, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
 #[validate(custom = check_integral_heat_exchanger_for_smart_hot_water_tank)]
+#[validate(custom = validate_thermostat_positions_absent)]
 pub struct SmartHotWaterTankDetails {
     #[serde(rename = "ColdWaterSource")]
     pub(crate) cold_water_source: ArcStr,
@@ -2170,7 +2302,7 @@ pub struct SmartHotWaterTankDetails {
     /// Dictionary of heating systems connected to the smart hot water tank
     #[serde(rename = "HeatSource")]
     #[validate(custom = validate_map)]
-    pub(crate) heat_source: IndexMap<ArcStr, HeatSource>,
+    pub(crate) heat_source: IndexMap<ArcStr, HotWaterHeatSource>,
 
     /// Daily standby losses due to tank insulation at standardised conditions (unit: kWh/24h)
     #[validate(exclusive_minimum = 0.)]
@@ -2237,7 +2369,7 @@ fn check_integral_heat_exchanger_for_storage_tank(
 }
 
 /// Disallow multiple wet heat sources until per-heat-source pipework is modelled.
-fn validate_heatsource(
+fn validate_heat_source(
     storage_tank: &StorageTankDetails,
 ) -> Result<(), serde_valid::validation::Error> {
     let wet_heat_source_count = storage_tank
@@ -2246,7 +2378,8 @@ fn validate_heatsource(
         .filter(|heat_source| {
             !matches!(
                 heat_source,
-                HeatSource::SolarThermalSystem { .. } | HeatSource::ImmersionHeater { .. }
+                HotWaterHeatSource::SolarThermalSystem { .. }
+                    | HotWaterHeatSource::ImmersionHeater { .. }
             )
         })
         .count();
@@ -2276,7 +2409,7 @@ fn validate_heatsource(
 ///    Errors if an integral tank declares a heat-exchanger surface area, or a
 ///    separately-installed tank serving a HeatPump_HWOnly omits it.
 fn validate_heat_exchanger_area_against_integral<T>(
-    heat_source: &IndexMap<T, HeatSource>,
+    heat_source: &IndexMap<T, HotWaterHeatSource>,
     heat_exchanger_surface_area: Option<f64>,
 ) -> Result<(), serde_valid::validation::Error>
 where
@@ -2284,7 +2417,7 @@ where
 {
     for source in heat_source.values() {
         match source {
-            HeatSource::HeatPumpHotWaterOnly {
+            HotWaterHeatSource::HeatPumpHotWaterOnly {
                 tank_is_integral, ..
             } => return match (tank_is_integral, heat_exchanger_surface_area) {
                 (true, Some(_)) => {
@@ -2324,7 +2457,7 @@ impl PreHeatedWaterSourceDetails {
         }
     }
 
-    pub(crate) fn heat_source(&self) -> &IndexMap<ArcStr, HeatSource> {
+    pub(crate) fn heat_source(&self) -> &IndexMap<ArcStr, HotWaterHeatSource> {
         match self {
             PreHeatedWaterSourceDetails::StorageTank(StorageTankDetails {
                 heat_source, ..
@@ -2570,42 +2703,125 @@ fn validate_dhw_tests_inputs(
     Ok(())
 }
 
-// fn validate_dry_core_output(
-//     output_data: &[[f64; 2]],
-//     field: &str,
-// ) -> Result<(), serde_valid::validation::Error> {
-//     //ensure body of data has at least 2 pairs
-//     if output_data.len() < 2 {
-//         return custom_validation_error(format!(
-//             "The field {field} for an electric storage heater must have at least 2 pairs of data."
-//         ));
-//     }
-//
-//     // Convert ESH_***_output to NumPy arrays without sorting
-//     let soc_values = output_data.iter().map(|f| f[0]).collect_vec();
-//
-//     // Validate that SOC array is in strictly increasing order
-//     if !soc_values.iter().tuple_windows().all(|(a, b)| a <= b) {
-//         return custom_validation_error(format!(
-//             "{field} SOC values must be in increasing order (from 0.0 to 1.0)."
-//         ));
-//     }
-//
-//     // Validate that both SOC arrays start at 0.0 and end at 1.0
-//     if !is_close!(*soc_values.first().unwrap(), 0.) {
-//         return custom_validation_error(format!(
-//             "The first SOC value in {field} must be 0.0 (fully discharged)."
-//         ));
-//     }
-//
-//     if !is_close!(*soc_values.last().unwrap(), 1.) {
-//         return custom_validation_error(format!(
-//             "The last SOC value in {field} must be 1.0 (fully charged)."
-//         ));
-//     }
-//
-//     Ok(())
-// }
+/// Check the heater and thermostat positions of a storage tank's heat sources.
+///
+/// Every heat source other than a solar thermal system must declare a thermostat position,
+/// and it must sit at or above the heater of its own heat source, as heat injected at the
+/// heater rises and never reaches a thermostat below it.
+///
+/// The tank fires its heat sources in order of heater position, so no two may share one.
+/// The thermostats must follow the same order as their heaters: a heat source whose heater
+/// is higher than another's must not have a lower thermostat. A solar thermal system has no
+/// thermostat position, so its heater position is taken in its place: a heat source whose
+/// heater is below a solar heat exchanger must not have its thermostat above it, or that
+/// heat source would be controlled from higher in the tank than the water the solar loop
+/// heats.
+fn validate_heat_source_positions(
+    storage_tank: &StorageTankDetails,
+) -> Result<(), serde_valid::validation::Error> {
+    let heat_sources = &storage_tank.heat_source;
+
+    // Every position compared below is declared in the input rather than calculated, so the
+    // positions carry no floating-point noise for a tolerance to absorb, and all comparisons
+    // are direct. A tolerance would instead admit positions that really do differ: against a
+    // heater at 0.25, a thermostat at 0.24999999995 lands a layer lower in a 24 layer tank.
+    let mut names_by_heater_position: HashMap<OrderedFloat<f64>, ArcStr> = Default::default();
+
+    // Heater position, thermostat position, name and a label for the thermostat position of
+    // each heat source, a solar thermal system's heater position standing in for its
+    // thermostat position
+    let mut positions_with_thermostat: Vec<(OrderedFloat<f64>, OrderedFloat<f64>, ArcStr, ArcStr)> =
+        Default::default();
+
+    for (name, source) in heat_sources {
+        let heater_position = source.heater_position();
+        if names_by_heater_position.contains_key(&OrderedFloat::from(heater_position)) {
+            return custom_validation_error(format!(
+                "The heat sources '{}' and '{name}' share heater position ({heater_position})",
+                names_by_heater_position[&OrderedFloat::from(heater_position)]
+            ));
+        }
+        names_by_heater_position.insert(OrderedFloat::from(heater_position), name.clone());
+
+        if matches!(source, HotWaterHeatSource::SolarThermalSystem { .. }) {
+            positions_with_thermostat.push((
+                OrderedFloat::from(heater_position),
+                OrderedFloat::from(heater_position),
+                name.clone(),
+                arcstr::literal!("heater"),
+            ));
+
+            continue;
+        }
+
+        let thermostat_position = if let Some(thermostat_position) = source.thermostat_position() {
+            thermostat_position
+        } else {
+            return custom_validation_error(format!(
+                "thermostat_position is required for heat source '{name}' of a StorageTank"
+            ));
+        };
+
+        if thermostat_position < heater_position {
+            return custom_validation_error(format!("thermostat_position must not be below heater_position ({heater_position}) for heat source '{name}'"));
+        }
+
+        positions_with_thermostat.push((
+            OrderedFloat::from(heater_position),
+            OrderedFloat::from(thermostat_position),
+            name.clone(),
+            arcstr::literal!("thermostat"),
+        ));
+    }
+
+    // tuples need to be sorted by their first element (which is default behaviour in Python)
+    positions_with_thermostat.sort_by_key(|a| a.0);
+
+    for window in positions_with_thermostat.windows(2) {
+        let [(_, thermostat_lower, name_lower, label_lower), (_, thermostat_upper, name_upper, label_upper)] =
+            window
+        else {
+            break; // if there are fewer than two positions, no comparison is possible, so we can just break out
+        };
+
+        if thermostat_upper < thermostat_lower {
+            return custom_validation_error(format!(
+                "The heat source '{name_upper}' has its heater above that of '{name_lower}' but its {label_upper} ({thermostat_upper}) below the {label_lower} of '{name_lower}' ({thermostat_lower})"
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_thermostat_positions_absent(
+    smart_hot_water_tank: &SmartHotWaterTankDetails,
+) -> Result<(), serde_valid::validation::Error> {
+    for (name, source) in &smart_hot_water_tank.heat_source {
+        // logic here is that if a heat source is not a solar thermal system _and_ thermostat_position is set, it should be rejected
+        match source {
+            HotWaterHeatSource::ImmersionHeater {
+                thermostat_position: Some(_),
+                ..
+            }
+            | HotWaterHeatSource::ServiceWaterRegular {
+                thermostat_position: Some(_),
+                ..
+            }
+            | HotWaterHeatSource::HeatPumpHotWaterOnly {
+                thermostat_position: Some(_),
+                ..
+            } => {
+                return custom_validation_error(format!(
+                    "thermostat_position must not be set for heat source '{name}' of a SmartHotWaterTank"
+                ));
+            }
+            _ => continue,
+        }
+    }
+
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, Deserialize_enum_str, PartialEq, Serialize_enum_str)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
@@ -2662,7 +2878,7 @@ pub(crate) enum VentAdjustControlReferences {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(tag = "type")]
-pub(crate) enum HeatSource {
+pub(crate) enum HotWaterHeatSource {
     ImmersionHeater {
         /// (unit: kW)
         #[validate(exclusive_minimum = 0.)]
@@ -2676,9 +2892,11 @@ pub(crate) enum HeatSource {
         #[validate(exclusive_maximum = 1.)]
         heater_position: f64,
 
-        /// Vertical position of the thermostat within the tank, as a fraction of the tank height (0 = bottom, 1 = top). Dimensionless. Required for StorageTank but not for SmartHotWaterTank.
+        /// Vertical position of the thermostat within the tank, as a fraction of the tank height
+        /// (0 = bottom, 1 = top). Dimensionless. Required for a StorageTank, and must be omitted
+        /// for a SmartHotWaterTank.
         #[validate(minimum = 0.)]
-        #[validate(maximum = 1.)]
+        #[validate(exclusive_maximum = 1.)]
         thermostat_position: Option<f64>,
 
         #[serde(flatten)]
@@ -2749,11 +2967,6 @@ pub(crate) enum HeatSource {
         #[validate(exclusive_maximum = 1.)]
         heater_position: f64,
 
-        /// Vertical position of the thermostat within the tank, as a fraction of the tank height (0 = bottom, 1 = top). Dimensionless. Required for StorageTank but not for SmartHotWaterTank.
-        #[validate(minimum = 0.)]
-        #[validate(maximum = 1.)]
-        thermostat_position: Option<f64>,
-
         /// Reference to a control schedule of maximum temperature setpoints. References a key in $.Control.
         #[serde(rename = "Controlmax")]
         control_max: ArcStr,
@@ -2768,11 +2981,14 @@ pub(crate) enum HeatSource {
         /// User-defined name for this heat source.
         name: ArcStr,
 
-        /// Upper operating limit for flow temperature (unit: °C). Optional.
+        /// Upper operating limit for flow temperature (unit: °C). Required where the heat source
+        /// is a heat pump; not used by other heat source types.
         #[validate(exclusive_minimum = 0.)]
         temp_flow_limit_upper: Option<f64>,
 
-        /// Vertical position of the thermostat within the tank, as a fraction of the tank height (0 = bottom, 1 = top). Dimensionless. Required for StorageTank but not for SmartHotWaterTank.
+        /// Vertical position of the thermostat within the tank, as a fraction of the tank height
+        /// (0 = bottom, 1 = top). Dimensionless. Required for a StorageTank, and must be omitted
+        /// for a SmartHotWaterTank.
         #[validate(minimum = 0.)]
         #[validate(maximum = 1.)]
         thermostat_position: Option<f64>,
@@ -2833,19 +3049,19 @@ pub(crate) enum HeatSource {
     },
 }
 
-impl HeatSource {
+impl HotWaterHeatSource {
     pub(crate) fn heater_position(&self) -> f64 {
         match self {
-            HeatSource::ImmersionHeater {
+            HotWaterHeatSource::ImmersionHeater {
                 heater_position, ..
             } => *heater_position,
-            HeatSource::SolarThermalSystem {
+            HotWaterHeatSource::SolarThermalSystem {
                 heater_position, ..
             } => *heater_position,
-            HeatSource::ServiceWaterRegular {
+            HotWaterHeatSource::ServiceWaterRegular {
                 heater_position, ..
             } => *heater_position,
-            HeatSource::HeatPumpHotWaterOnly {
+            HotWaterHeatSource::HeatPumpHotWaterOnly {
                 heater_position, ..
             } => *heater_position,
         }
@@ -2853,19 +3069,16 @@ impl HeatSource {
 
     pub(crate) fn thermostat_position(&self) -> Option<f64> {
         match self {
-            HeatSource::ImmersionHeater {
+            HotWaterHeatSource::ImmersionHeater {
                 thermostat_position,
                 ..
             } => *thermostat_position,
-            HeatSource::SolarThermalSystem {
+            HotWaterHeatSource::SolarThermalSystem { .. } => None,
+            HotWaterHeatSource::ServiceWaterRegular {
                 thermostat_position,
                 ..
             } => *thermostat_position,
-            HeatSource::ServiceWaterRegular {
-                thermostat_position,
-                ..
-            } => *thermostat_position,
-            HeatSource::HeatPumpHotWaterOnly {
+            HotWaterHeatSource::HeatPumpHotWaterOnly {
                 thermostat_position,
                 ..
             } => *thermostat_position,
@@ -2874,10 +3087,12 @@ impl HeatSource {
 
     pub(crate) fn energy_supply_name(&self) -> Option<&str> {
         match self {
-            HeatSource::ImmersionHeater { energy_supply, .. } => energy_supply.as_str(),
-            HeatSource::SolarThermalSystem { energy_supply, .. } => energy_supply.as_str(),
-            HeatSource::ServiceWaterRegular { .. } => return None,
-            HeatSource::HeatPumpHotWaterOnly { energy_supply, .. } => energy_supply.as_str(),
+            HotWaterHeatSource::ImmersionHeater { energy_supply, .. } => energy_supply.as_str(),
+            HotWaterHeatSource::SolarThermalSystem { energy_supply, .. } => energy_supply.as_str(),
+            HotWaterHeatSource::ServiceWaterRegular { .. } => return None,
+            HotWaterHeatSource::HeatPumpHotWaterOnly { energy_supply, .. } => {
+                energy_supply.as_str()
+            }
         }
         .into()
     }
@@ -3485,6 +3700,18 @@ pub enum SpaceHeatSystemDetails {
     },
 }
 
+impl SpaceHeatSystemDetails {
+    pub fn control(&self) -> &ArcStr {
+        match self {
+            SpaceHeatSystemDetails::InstantElectricHeater { control, .. } => control,
+            SpaceHeatSystemDetails::ElectricStorageHeater { control, .. } => control,
+            SpaceHeatSystemDetails::WetDistribution { control, .. } => control,
+            SpaceHeatSystemDetails::WarmAir { control, .. } => control,
+            SpaceHeatSystemDetails::DryElectricUnderfloorHeater { control, .. } => control,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
 #[serde(untagged)]
 pub enum UnderfloorHeaterConstantFields {
@@ -3863,7 +4090,8 @@ fn validate_all_items_in_option<T: Validate>(
 pub struct SpaceHeatSystemHeatSource {
     pub(crate) name: ArcStr,
 
-    /// Upper operating limit for temperature (unit: deg C)
+    /// Upper operating limit for flow temperature (unit: °C). Required for a wet distribution
+    /// system whose heat source is a heat pump; not used otherwise.
     #[validate(exclusive_minimum = 0.)]
     pub(crate) temp_flow_limit_upper: Option<f64>,
 }
@@ -4005,7 +4233,11 @@ fn validate_system_list_no_duplicates(
 pub(crate) enum SystemReference {
     None(()),
     Single(ArcStr),
-    Multiple(#[validate(unique_items)] Vec<ArcStr>),
+    Multiple(
+        #[validate(unique_items)]
+        #[validate(min_items = 1)]
+        Vec<ArcStr>,
+    ),
 }
 
 impl SystemReference {
@@ -4121,7 +4353,7 @@ pub enum BuildingElement {
         pitch: f64,
 
         #[validate]
-        orientation360: Option<Orientation360>,
+        orientation360: Orientation360,
 
         /// The distance between the ground and the lowest edge of the element (unit: m)
         #[validate(minimum = 0.)]
@@ -4517,7 +4749,7 @@ impl BuildingElement {
             BuildingElement::Opaque {
                 orientation360: orientation,
                 ..
-            } => *orientation,
+            } => Some(*orientation),
             BuildingElement::Transparent {
                 orientation360: orientation,
                 ..
@@ -4724,7 +4956,8 @@ pub struct WindowTreatment {
     #[serde(rename = "Control_open")]
     pub(crate) control_open: Option<ArcStr>,
 
-    /// A boolean describing the state of the window treatment
+    /// Whether the window treatment is open at the start of the simulation; its controls change
+    /// it thereafter. A treatment that omits this starts closed.
     #[serde(default)]
     pub(crate) is_open: Option<bool>,
 
@@ -4972,6 +5205,14 @@ pub(crate) enum SpaceCoolSystemDetails {
     },
 }
 
+impl SpaceCoolSystemDetails {
+    pub fn control(&self) -> &ArcStr {
+        match self {
+            SpaceCoolSystemDetails::AirConditioning { control, .. } => control,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum WaterHeatingSchedule {
@@ -5116,14 +5357,25 @@ pub enum HeatSourceWetDetails {
         #[validate(exclusive_minimum = 0.)]
         rated_power: f64,
 
-        /// Boiler efficiency at full load (dimensionless, 0-1)
+        /// Boiler efficiency at full load, on a gross calorific value basis (dimensionless, greater
+        /// than 0 and no more than 1). Bounded at 1 rather than given the part-load tolerance,
+        /// because published full-load figures sit well below the ceiling; the tighter bound also
+        /// catches a full-load and part-load pair entered the wrong way round.
         #[validate(exclusive_minimum = 0.)]
         #[validate(maximum = 1.)]
         efficiency_full_load: f64,
 
-        /// Boiler efficiency at part load (dimensionless, 0-1)
+        /// Boiler efficiency at part load, on a gross calorific value basis (dimensionless, greater
+        /// than 0 and no more than 1.03). Efficiency on a gross basis cannot physically exceed 1,
+        /// because the gross calorific value accounts for the latent heat of the water vapour in
+        /// the flue gas. A figure converted from net-basis test data can still land marginally
+        /// above 1 through test tolerance and rounding, so a small margin is accepted. Enter the
+        /// published figure rather than clipping it to 1: the high value correction caps the
+        /// corrected efficiency at a fuel-dependent ceiling reached at or just above a gross
+        /// efficiency of 1, so a figure above 1 raises the modelled efficiency by less than 0.001
+        /// and not at all beyond that point.
         #[validate(exclusive_minimum = 0.)]
-        #[validate(maximum = 1.12)]
+        #[validate(maximum = 1.03)]
         efficiency_part_load: f64,
 
         /// Location of the boiler (internal or external to the building)
@@ -5384,7 +5636,7 @@ pub struct HeatPumpBoiler {
 
     /// Boiler efficiency at part load (dimensionless, 0-1)
     #[validate(exclusive_minimum = 0.)]
-    #[validate(maximum = 1.12)]
+    #[validate(maximum = 1.03)]
     efficiency_part_load: f64,
 
     /// Location of the boiler (internal or external to the building)
@@ -6293,6 +6545,12 @@ pub enum MechVentData {
     IntermittentMev {
         #[serde(flatten, deserialize_with = "deserialize_maybe_nested_position")]
         position_exhaust: MechanicalVentilationPosition,
+
+        /// Air leakage through an intermittent extract fan while it is stopped.
+        /// Required for an intermittent MEV system and accepted for no other, since a continuously
+        /// running fan is never stopped
+        #[validate]
+        leakage_when_stopped: MechanicalVentilationLeakageWhenStopped,
     },
     #[serde(rename = "Centralised continuous MEV")]
     CentralisedContinuousMev {
@@ -6429,6 +6687,56 @@ pub struct MechanicalVentilationPosition {
     /// Mid height of air flow path relative to ventilation zone (unit: m)
     #[validate(exclusive_minimum = 0.)]
     pub(crate) mid_height_air_flow_path: f64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[validate(custom = validate_measured_combination)]
+pub struct MechanicalVentilationLeakageWhenStopped {
+    /// Type of back-draught protection fitted, observed at the fan: a damper on the fan body,
+    /// a flap or cowl at the outside terminal, or none. Where a fan has both, enter the damper,
+    /// which governs the leakage
+    pub(crate) back_draught_protection: BackDraughtProtection,
+
+    /// Nominal diameter of the fan's air path, taken from the product data or measured on site.
+    /// Only the two sizes for which leakage has been measured can be given; enter the nearer of
+    /// them for a fan of any other size
+    pub(crate) diameter: ExtractFanDiameter,
+}
+
+fn validate_measured_combination(
+    leakage: &MechanicalVentilationLeakageWhenStopped,
+) -> Result<(), serde_valid::validation::Error> {
+    match leakage {
+        MechanicalVentilationLeakageWhenStopped {
+            back_draught_protection: BackDraughtProtection::None,
+            diameter: ExtractFanDiameter::Diameter150mm,
+        } => Err(serde_valid::validation::Error::Custom(format!(
+            "No stopped-fan leakage data exists for a {} fan with back_draught_protection '{}'",
+            leakage.diameter, leakage.back_draught_protection
+        ))),
+        _ => Ok(()),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize_enum_str, Eq, Hash, PartialEq, Serialize_enum_str)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum BackDraughtProtection {
+    #[serde(rename = "internal damper")]
+    InternalDamper,
+    #[serde(rename = "external terminal")]
+    ExternalTerminal,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize_enum_str, Eq, Hash, PartialEq, Serialize_enum_str)]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+pub enum ExtractFanDiameter {
+    #[serde(rename = "100 mm")]
+    Diameter100mm,
+    #[serde(rename = "150 mm")]
+    Diameter150mm,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -7127,7 +7435,7 @@ mod tests {
                 ],
             })
         } else {
-            json!({
+            let mut json = json!({
                 "sup_air_flw_ctrl": "ODA",
                 "sup_air_temp_ctrl": "NO_CTRL",
                 "vent_type": vent_type,
@@ -7138,7 +7446,16 @@ mod tests {
                 "orientation360": 180,
                 "pitch": 90,
                 "mid_height_air_flow_path": 2,
-            })
+            });
+
+            if vent_type == MechVentType::IntermittentMev {
+                json["leakage_when_stopped"] = json!({
+                    "back_draught_protection": "internal damper",
+                    "diameter": "100 mm"
+                });
+            }
+
+            json
         }
     }
 
@@ -7381,6 +7698,195 @@ mod tests {
             let input: Input = serde_json::from_value(modified_input).unwrap();
             assert!(input.validate().is_err());
         }
+    }
+
+    fn load_short_demo_file(file_name: &str) -> JsonValue {
+        let file_reader =
+            BufReader::new(File::open(format!("./examples/input/core/short/{file_name}")).unwrap());
+
+        serde_json::from_reader(file_reader).unwrap()
+    }
+
+    #[rstest]
+    #[case(
+        "HotWaterSource",
+        "hw cylinder",
+        "HotWaterSource['hw cylinder'].HeatSource['hp'] (heat pump 'hp')"
+    )]
+    #[case(
+        "PreHeatedWaterSource",
+        "pre-heat tank1",
+        "PreHeatedWaterSource['pre-heat tank1'].HeatSource['hp1'] (heat pump 'hp1')"
+    )]
+    #[case(
+        "SpaceHeatSystem",
+        "zone 1 radiators",
+        "SpaceHeatSystem['zone 1 radiators'].HeatSource (heat pump 'hp')"
+    )]
+    /// Test that a heat pump service without an upper flow temperature limit is rejected.
+    fn test_validate_heat_pump_services_temp_flow_limit_upper_missing(
+        #[case] container: &str,
+        #[case] object_name: &str,
+        #[case] _expected_location: &str,
+    ) {
+        let mut modified_input = load_short_demo_file("demo_3tanks_3hps.json");
+        for heat_source in heat_source_dicts(
+            modified_input
+                .get_mut(container)
+                .unwrap()
+                .get_mut(object_name)
+                .unwrap()
+                .as_object_mut()
+                .unwrap(),
+        ) {
+            heat_source.remove("temp_flow_limit_upper");
+        }
+
+        let input: Input = serde_json::from_value(modified_input).unwrap();
+
+        assert!(input.validate().is_err());
+    }
+
+    #[rstest]
+    /// Test that a heat pump serving a smart hot water tank needs the upper flow limit.
+    fn test_validate_heat_pump_services_temp_flow_limit_upper_smart_tank() {
+        let mut modified_input = load_short_demo_file("demo_hp_smart_hot_water_tank.json");
+        modified_input
+            .get_mut("HotWaterSource")
+            .unwrap()
+            .get_mut("hw cylinder")
+            .unwrap()
+            .get_mut("HeatSource")
+            .unwrap()
+            .get_mut("hp")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("temp_flow_limit_upper");
+
+        let input: Input = serde_json::from_value(modified_input).unwrap();
+
+        assert!(input.validate().is_err());
+    }
+
+    #[rstest]
+    /// Test that every heat pump service missing the upper flow limit is reported at once.
+    fn test_validate_heat_pump_services_temp_flow_limit_upper_all_reported() {
+        let mut modified_input = load_short_demo_file("demo_3tanks_3hps.json");
+        for container in ["HotWaterSource", "PreHeatedWaterSource", "SpaceHeatSystem"] {
+            for obj in modified_input
+                .get_mut(container)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                for heat_source in heat_source_dicts(obj.as_object_mut().unwrap()) {
+                    heat_source.remove("temp_flow_limit_upper");
+                }
+            }
+        }
+
+        let input: Input = serde_json::from_value(modified_input).unwrap();
+
+        assert!(input.validate().is_err());
+    }
+
+    #[rstest]
+    /// Test that services of a heat source other than a heat pump may omit the limit.
+    fn test_validate_heat_pump_services_temp_flow_limit_upper_not_needed_for_boiler() {
+        let mut modified_input = load_short_demo_file("demo_regularBoiler.json");
+        for container in ["HotWaterSource", "SpaceHeatSystem"] {
+            for obj in modified_input
+                .get_mut(container)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                for heat_source in heat_source_dicts(obj.as_object_mut().unwrap()) {
+                    heat_source.remove("temp_flow_limit_upper");
+                }
+            }
+        }
+
+        let input: Input = serde_json::from_value(modified_input).unwrap();
+
+        assert!(input.validate().is_ok());
+    }
+
+    #[rstest]
+    /// Test that services of another heat source may omit the limit beside a heat pump.
+    ///
+    /// The heat battery hb1 serves the hot water cylinder and both space heating systems,
+    /// alongside the heat pump hp, so the check runs and has to tell the two apart.
+    fn test_validate_heat_pump_services_temp_flow_limit_upper_not_needed_beside_heat_pump() {
+        let mut modified_input = load_short_demo_file("demo_hp_pcm_hydronic.json");
+        for container in ["HotWaterSource", "SpaceHeatSystem"] {
+            for obj in modified_input
+                .get_mut(container)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                for heat_source in heat_source_dicts(obj.as_object_mut().unwrap()) {
+                    assert_eq!(heat_source["name"], json!("hb1"));
+                    heat_source.remove("temp_flow_limit_upper");
+                }
+            }
+        }
+
+        let input: Input = serde_json::from_value(modified_input).unwrap();
+
+        assert!(input.validate().is_ok());
+    }
+
+    #[rstest]
+    /// Test that a heat pump wet distribution system no zone lists still needs the limit.
+    fn test_validate_heat_pump_services_temp_flow_limit_upper_unassigned() {
+        let mut modified_input = load_short_demo_file("demo_3tanks_3hps.json");
+        let mut unassigned = modified_input["SpaceHeatSystem"]["zone 1 radiators"].clone();
+        unassigned
+            .get_mut("HeatSource")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("temp_flow_limit_upper");
+        modified_input
+            .get_mut("SpaceHeatSystem")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("unassigned radiators".into(), unassigned);
+
+        let input: Input = serde_json::from_value(modified_input).unwrap();
+
+        assert!(input.validate().is_err());
+    }
+
+    /// Return the wet heat source entries of a tank or space heating system dict.
+    ///
+    /// A tank holds a dict of heat sources keyed by name, of which only those referencing a
+    /// HeatSourceWet carry temp_flow_limit_upper; a space heating system holds one HeatSource.
+    fn heat_source_dicts(obj: &mut Map<String, JsonValue>) -> Vec<&mut Map<String, JsonValue>> {
+        if ["StorageTank", "SmartHotWaterTank"]
+            .contains(&obj.get("type").unwrap().as_str().unwrap())
+        {
+            return obj
+                .get_mut("HeatSource")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+                .filter_map(|v| {
+                    (v.get("type").unwrap().as_str().unwrap() == "HeatSourceWet")
+                        .then_some(v.as_object_mut().unwrap())
+                })
+                .collect();
+        }
+
+        vec![obj.get_mut("HeatSource").unwrap().as_object_mut().unwrap()]
     }
 
     /// Test edge cases where validation should pass regardless of configuration.
@@ -7754,7 +8260,7 @@ mod tests {
             ),
             case::efficiency_part_load_greater_than_zero(json!({"efficiency_part_load": 0})
             ),
-            case::efficiency_part_load_at_most_one_point_one_two(json!({"efficiency_part_load": 2})
+            case::efficiency_part_load_at_most_one_point_zero_three(json!({"efficiency_part_load": 1.05})
             ),
             case::modulation_load_at_least_zero(json!({"modulation_load": -1})),
             case::modulation_load_at_most_one(json!({"modulation_load": 2})),
@@ -7770,6 +8276,26 @@ mod tests {
         )]
         fn test_validate_range_constraints(valid_example: JsonValue, inputs: JsonValue) {
             assert_range_constraints::<HeatPumpBoiler>(valid_example, inputs);
+        }
+
+        #[rstest]
+        /// Part-load efficiency of exactly 1.0 (100% gross) is accepted at the upper bound.
+        fn test_efficiency_part_load_accepts_upper_bound(mut valid_example: JsonValue) {
+            valid_example["efficiency_part_load"] = json!(1.0);
+
+            let boiler: HeatPumpBoiler = serde_json::from_value(valid_example).unwrap();
+
+            assert_eq!(boiler.efficiency_part_load, 1.0);
+        }
+
+        #[rstest]
+        /// Part-load efficiency up to 1.03 is accepted, covering rounding in converted figures.
+        fn test_efficiency_part_load_accepts_rounding_tolerance(mut valid_example: JsonValue) {
+            valid_example["efficiency_part_load"] = json!(1.03);
+
+            let boiler: HeatPumpBoiler = serde_json::from_value(valid_example).unwrap();
+
+            assert_eq!(boiler.efficiency_part_load, 1.03);
         }
     }
 
@@ -7853,7 +8379,7 @@ mod tests {
                     }
                 });
 
-                assert!(serde_json::from_value::<HeatSource>(valid_example).is_err());
+                assert!(serde_json::from_value::<HotWaterHeatSource>(valid_example).is_err());
             }
 
             #[rstest]
@@ -7866,7 +8392,7 @@ mod tests {
                 valid_example["rated_charge_power"] = json!(null);
                 valid_example["temp_min_useful"] = json!(null);
 
-                assert!(serde_json::from_value::<HeatSource>(valid_example).is_err());
+                assert!(serde_json::from_value::<HotWaterHeatSource>(valid_example).is_err());
             }
 
             #[rstest]
@@ -7874,7 +8400,7 @@ mod tests {
             fn test_invalid_legacy_missing_rated_charge_power(mut valid_example: JsonValue) {
                 valid_example["rated_charge_power"] = json!(null);
 
-                assert!(serde_json::from_value::<HeatSource>(valid_example).is_err());
+                assert!(serde_json::from_value::<HotWaterHeatSource>(valid_example).is_err());
             }
 
             #[rstest]
@@ -7882,7 +8408,7 @@ mod tests {
             fn test_invalid_missing_control_charge(mut valid_example: JsonValue) {
                 valid_example["ControlCharge"] = json!(null);
 
-                assert!(serde_json::from_value::<HeatSource>(valid_example).is_err());
+                assert!(serde_json::from_value::<HotWaterHeatSource>(valid_example).is_err());
             }
 
             #[rstest]
@@ -7897,7 +8423,7 @@ mod tests {
                     }
                 });
 
-                assert!(serde_json::from_value::<HeatSource>(valid_example).is_err());
+                assert!(serde_json::from_value::<HotWaterHeatSource>(valid_example).is_err());
             }
 
             #[rstest]
@@ -7917,7 +8443,7 @@ mod tests {
                     }
                 ]);
 
-                assert!(serde_json::from_value::<HeatSource>(valid_example).is_err());
+                assert!(serde_json::from_value::<HotWaterHeatSource>(valid_example).is_err());
             }
         }
 
@@ -8275,7 +8801,7 @@ mod tests {
                         cold_water_source: "cold water source".into(),
                         heat_source: IndexMap::from([(
                             "hp".into(),
-                            HeatSource::ServiceWaterRegular {
+                            HotWaterHeatSource::ServiceWaterRegular {
                                 name: "hp".into(),
                                 temp_flow_limit_upper: Some(65.),
                                 controls: ControlReferences::Bounded {
@@ -8325,7 +8851,8 @@ mod tests {
                             "thermostat_position": 0.6,
                         },
                     }
-                }))
+                })),
+                case::thermostat_position_less_than_one(json!({"HeatSource": immersion_heater_sources(&[("immersion", 0.1, 1.0)])}))
             )]
             fn test_validate_range_constraints(valid_example: JsonValue, inputs: JsonValue) {
                 assert_range_constraints::<HotWaterSourceDetails>(valid_example, inputs);
@@ -8334,7 +8861,7 @@ mod tests {
             #[rstest]
             fn test_integral_tank_forbids_heat_exchanger_area(valid_example: JsonValue) {
                 let mut modified_input = valid_example;
-                modified_input["HeatSource"] = hw_only_heat_pump_source(true.into());
+                modified_input["HeatSource"] = hw_only_heat_pump_source(true.into(), Some(None));
                 modified_input["heat_exchanger_surface_area"] = 1.2.into();
 
                 let tank: HotWaterSourceDetails = serde_json::from_value(modified_input).unwrap();
@@ -8345,7 +8872,7 @@ mod tests {
             #[rstest]
             fn test_integral_tank_allows_omitted_heat_exchanger_area(valid_example: JsonValue) {
                 let mut modified_input = valid_example;
-                modified_input["HeatSource"] = hw_only_heat_pump_source(true.into());
+                modified_input["HeatSource"] = hw_only_heat_pump_source(true.into(), Some(None));
 
                 let tank: HotWaterSourceDetails = serde_json::from_value(modified_input).unwrap();
 
@@ -8363,16 +8890,17 @@ mod tests {
             #[rstest]
             fn test_separate_tank_requires_heat_exchanger_area(valid_example: JsonValue) {
                 let mut modified_input = valid_example;
-                modified_input["HeatSource"] = hw_only_heat_pump_source(None);
+                modified_input["HeatSource"] = hw_only_heat_pump_source(None, Some(None));
 
                 let tank = serde_json::from_value::<HotWaterSourceDetails>(modified_input).unwrap();
                 assert!(tank.validate().is_err());
             }
 
             #[rstest]
+            /// A separate tank with a declared exchanger area is accepted.
             fn test_separate_tank_accepts_heat_exchanger_area(valid_example: JsonValue) {
                 let mut modified_input = valid_example;
-                modified_input["HeatSource"] = hw_only_heat_pump_source(None);
+                modified_input["HeatSource"] = hw_only_heat_pump_source(None, Some(None));
                 modified_input["heat_exchanger_surface_area"] = json!(1.2);
 
                 let tank = serde_json::from_value::<HotWaterSourceDetails>(modified_input).unwrap();
@@ -8385,6 +8913,219 @@ mod tests {
                         },
                     }
                 ));
+            }
+
+            // test_solar_thermal_declaring_a_thermostat_position_rejected is unnecessary as a solar thermal system variant does not declare a thermostat position
+            // so anything sent (if it made it past a schema check) would just be ignored
+
+            #[rstest]
+            /// A solar thermal system is accepted with no thermostat position.
+            fn test_solar_thermal_omitting_a_thermostat_position_accepted(
+                valid_example: JsonValue,
+            ) {
+                let mut modified_input = valid_example;
+                modified_input["HeatSource"] = solar_thermal_source(None, None);
+
+                let tank = serde_json::from_value::<HotWaterSourceDetails>(modified_input);
+                assert!(tank.is_ok());
+            }
+
+            #[rstest]
+            /// A storage tank switches on the thermostat layer, so the position is required.
+            fn test_omitted_thermostat_position_rejected(valid_example: JsonValue) {
+                let mut modified_input = valid_example;
+                modified_input["HeatSource"] = hw_only_heat_pump_source(Some(true), Some(None));
+
+                let tank = serde_json::from_value::<HotWaterSourceDetails>(modified_input).unwrap();
+
+                assert!(tank.validate().is_err());
+            }
+
+            #[rstest]
+            /// A heat source that declares the thermostat position is accepted.
+            fn test_declared_thermostat_position_accepted(valid_example: JsonValue) {
+                let mut modified_input = valid_example;
+                modified_input["HeatSource"] = hw_only_heat_pump_source(Some(true), None);
+                modified_input["heat_exchanger_surface_area"] = json!(null);
+
+                let tank = serde_json::from_value::<HotWaterSourceDetails>(modified_input).unwrap();
+
+                if let HotWaterSourceDetails::StorageTank {
+                    details: StorageTankDetails { heat_source, .. },
+                } = tank
+                {
+                    assert!(heat_source["heat pump"].thermostat_position() == Some(0.66));
+                } else {
+                    panic!("Unexpected hot water source type");
+                }
+            }
+
+            #[rstest]
+            /// A thermostat below its own heater never registers the heat delivered.
+            fn test_thermostat_below_its_own_heater_rejected(valid_example: JsonValue) {
+                let mut modified_input = valid_example;
+                modified_input["HeatSource"] = immersion_heater_sources(&[("immersion", 0.9, 0.3)]);
+
+                let tank = serde_json::from_value::<HotWaterSourceDetails>(modified_input).unwrap();
+
+                assert!(tank.validate().is_err());
+            }
+
+            #[rstest]
+            /// A thermostat a fraction below its heater still lands in a lower layer.
+            ///
+            /// The positions are declared rather than calculated, so they are compared
+            /// directly: against a heater at 0.25, a thermostat at 0.24999999995 sits in layer 5
+            /// of a 24 layer tank where the heater sits in layer 6.
+            fn test_thermostat_marginally_below_its_own_heater_rejected(valid_example: JsonValue) {
+                let mut modified_input = valid_example;
+                modified_input["HeatSource"] =
+                    immersion_heater_sources(&[("immersion", 0.25, 0.24999999995)]);
+
+                let tank = serde_json::from_value::<HotWaterSourceDetails>(modified_input).unwrap();
+                assert!(tank.validate().is_err());
+            }
+
+            #[rstest]
+            /// A thermostat at the same height as its own heater is accepted.
+            fn test_thermostat_level_with_its_own_heater_accepted(valid_example: JsonValue) {
+                let mut modified_input = valid_example;
+                modified_input["HeatSource"] = immersion_heater_sources(&[("immersion", 0.5, 0.5)]);
+
+                let tank = serde_json::from_value::<HotWaterSourceDetails>(modified_input).unwrap();
+
+                if let HotWaterSourceDetails::StorageTank {
+                    details: StorageTankDetails { heat_source, .. },
+                } = tank
+                {
+                    assert_eq!(heat_source["immersion"].thermostat_position(), Some(0.5));
+                } else {
+                    panic!("Expected a storage tank");
+                }
+            }
+
+            #[rstest]
+            /// Two heat sources at one heater position have no defined firing order.
+            fn test_shared_heater_position_rejected(valid_example: JsonValue) {
+                let mut modified_input = valid_example;
+                modified_input["HeatSource"] =
+                    immersion_heater_sources(&[("immersion1", 0., 0.), ("immersion2", 0., 0.)]);
+
+                let tank = serde_json::from_value::<HotWaterSourceDetails>(modified_input).unwrap();
+
+                assert!(tank.validate().is_err())
+            }
+
+            #[rstest]
+            /// A higher heater with a lower thermostat than a lower heater is rejected.
+            ///
+            /// The upper heat source is listed first, so the check does not rest on input order.
+            fn test_thermostats_in_reverse_order_of_heaters_rejected(valid_example: JsonValue) {
+                let mut modified_input = valid_example;
+                modified_input["HeatSource"] =
+                    immersion_heater_sources(&[("upper", 0.5, 0.5), ("lower", 0.1, 0.6)]);
+
+                let tank = serde_json::from_value::<HotWaterSourceDetails>(modified_input).unwrap();
+
+                assert!(tank.validate().is_err())
+            }
+
+            #[rstest]
+            /// Thermostats a fraction out of order are rejected, as positions compare directly.
+            fn test_thermostats_marginally_in_reverse_order_of_heaters_rejected(
+                valid_example: JsonValue,
+            ) {
+                let mut modified_input = valid_example;
+                modified_input["HeatSource"] = immersion_heater_sources(&[
+                    ("lower", 0.1, 0.33000000005),
+                    ("upper", 0.2, 0.33),
+                ]);
+
+                let tank = serde_json::from_value::<HotWaterSourceDetails>(modified_input).unwrap();
+
+                assert!(tank.validate().is_err());
+            }
+
+            #[rstest]
+            /// Heat sources at different heater positions with level thermostats are accepted.
+            fn test_heat_sources_at_distinct_heater_positions_accepted(valid_example: JsonValue) {
+                let mut modified_input = valid_example;
+                modified_input["HeatSource"] = immersion_heater_sources(&[
+                    ("immersion1", 0.0, 0.33),
+                    ("immersion2", 0.1, 0.33),
+                ]);
+
+                let tank = serde_json::from_value::<HotWaterSourceDetails>(modified_input).unwrap();
+
+                if let HotWaterSourceDetails::StorageTank {
+                    details: StorageTankDetails { heat_source, .. },
+                } = tank
+                {
+                    assert_eq!(
+                        heat_source
+                            .values()
+                            .map(|source| source.heater_position())
+                            .collect::<Vec<_>>(),
+                        vec![0.0, 0.1]
+                    );
+                } else {
+                    panic!("Expected a storage tank");
+                }
+            }
+
+            #[rstest]
+            /// A solar heat exchanger is ordered by its heater position.
+            ///
+            /// The solar heat exchanger at 0.3 sits above the immersion heater at 0.1 but below
+            /// that heater's thermostat at 0.5.
+            fn test_solar_heat_exchanger_between_heater_and_its_thermostat_rejected(
+                valid_example: JsonValue,
+            ) {
+                let mut modified_input = valid_example;
+                let mut heat_source = solar_thermal_source(Some(0.3), None);
+                let heat_source = heat_source.as_object_mut().unwrap();
+                heat_source.append(
+                    immersion_heater_sources(&[("immersion", 0.1, 0.5)])
+                        .as_object_mut()
+                        .unwrap(),
+                );
+                modified_input["HeatSource"] = json!(heat_source);
+
+                let tank = serde_json::from_value::<HotWaterSourceDetails>(modified_input).unwrap();
+                assert!(tank.validate().is_err());
+            }
+
+            #[rstest]
+            /// A solar heat exchanger below another heater and its thermostat is accepted.
+            fn test_solar_heat_exchanger_below_other_heat_sources_accepted(
+                valid_example: JsonValue,
+            ) {
+                let mut modified_input = valid_example;
+                let mut heat_source = solar_thermal_source(Some(0.08), None);
+                let heat_source = heat_source.as_object_mut().unwrap();
+                heat_source.append(
+                    immersion_heater_sources(&[("immersion", 0.5, 0.6)])
+                        .as_object_mut()
+                        .unwrap(),
+                );
+                modified_input["HeatSource"] = json!(heat_source);
+
+                let tank = serde_json::from_value::<HotWaterSourceDetails>(modified_input).unwrap();
+
+                if let HotWaterSourceDetails::StorageTank {
+                    details: StorageTankDetails { heat_source, .. },
+                } = tank
+                {
+                    assert_eq!(
+                        heat_source
+                            .values()
+                            .map(|source| source.heater_position())
+                            .collect::<Vec<_>>(),
+                        vec![0.08, 0.5]
+                    );
+                } else {
+                    panic!("Expected a storage tank");
+                }
             }
         }
     }
@@ -9086,7 +9827,7 @@ mod tests {
 
             #[fixture]
             fn valid_example() -> JsonValue {
-                serde_json::to_value(HeatSource::ImmersionHeater {
+                serde_json::to_value(HotWaterHeatSource::ImmersionHeater {
                     power: 12.,
                     energy_supply: "mains elec".into(),
                     controls: ControlReferences::Bounded {
@@ -9105,10 +9846,10 @@ mod tests {
                 case::heater_position_at_least_zero(json!({"heater_position": -1})),
                 case::heater_position_less_than_one(json!({"heater_position": 2})),
                 case::thermostat_position_at_least_zero(json!({"thermostat_position": -1})),
-                case::thermostat_position_at_most_one(json!({"thermostat_position": 2})),
+                case::thermostat_position_less_than_one(json!({"thermostat_position": 2})),
             )]
             fn test_validate_range_constraints(valid_example: JsonValue, inputs: JsonValue) {
-                assert_range_constraints::<HeatSource>(valid_example, inputs);
+                assert_range_constraints::<HotWaterHeatSource>(valid_example, inputs);
             }
         }
 
@@ -9117,7 +9858,7 @@ mod tests {
 
             #[fixture]
             fn valid_example() -> JsonValue {
-                serde_json::to_value(HeatSource::SolarThermalSystem {
+                serde_json::to_value(HotWaterHeatSource::SolarThermalSystem {
                     solar_cell_location: SolarCollectorLoopLocation::Out,
                     area_module: 10.,
                     modules: 1,
@@ -9133,7 +9874,6 @@ mod tests {
                     orientation360: 234.0.into(),
                     solar_loop_piping_hlc: 0.5,
                     heater_position: 0.8,
-                    thermostat_position: None,
                     control_max: "control max".into(),
                 })
                 .unwrap()
@@ -9161,13 +9901,11 @@ mod tests {
                 case::orientation_at_least_minus_180(json!({"orientation360": 361})),
                 case::heater_position_at_least_zero(json!({"heater_position": -1})),
                 case::heater_position_less_than_one(json!({"heater_position": 2})),
-                case::thermostat_position_at_least_zero(json!({"thermostat_position": -1})),
-                case::thermostat_position_at_most_one(json!({"thermostat_position": 2})),
                 case::tilt_at_least_zero(json!({"tilt": -1})),
                 case::tilt_at_most_90(json!({"tilt": 91})),
             )]
             fn test_validate_range_constraints(valid_example: JsonValue, inputs: JsonValue) {
-                assert_range_constraints::<HeatSource>(valid_example, inputs);
+                assert_range_constraints::<HotWaterHeatSource>(valid_example, inputs);
             }
         }
 
@@ -9176,7 +9914,7 @@ mod tests {
 
             #[fixture]
             fn valid_example() -> JsonValue {
-                serde_json::to_value(HeatSource::ServiceWaterRegular {
+                serde_json::to_value(HotWaterHeatSource::ServiceWaterRegular {
                     name: Default::default(),
                     temp_flow_limit_upper: None,
                     heater_position: 0.5,
@@ -9194,12 +9932,12 @@ mod tests {
                 case::heater_position_at_least_zero(json!({"heater_position": -1})),
                 case::heater_position_less_than_one(json!({"heater_position": 2})),
                 case::thermostat_position_at_least_zero(json!({"thermostat_position": -1})),
-                case::thermostat_position_at_most_one(json!({"thermostat_position": 2})),
+                case::thermostat_position_less_than_one(json!({"thermostat_position": 2})),
                 case::temp_flow_limit_upper_greater_than_zero(json!({"temp_flow_limit_upper": 0})
                 ),
             )]
             fn test_validate_range_constraints(valid_example: JsonValue, inputs: JsonValue) {
-                assert_range_constraints::<HeatSource>(valid_example, inputs);
+                assert_range_constraints::<HotWaterHeatSource>(valid_example, inputs);
             }
         }
 
@@ -9208,7 +9946,7 @@ mod tests {
 
             #[fixture]
             fn valid_example() -> JsonValue {
-                serde_json::to_value(HeatSource::HeatPumpHotWaterOnly {
+                serde_json::to_value(HotWaterHeatSource::HeatPumpHotWaterOnly {
                     power_max: 10.,
                     vol_hw_daily_average: 10.,
                     tank_volume_declared: 10.,
@@ -9242,7 +9980,7 @@ mod tests {
                 case::heater_position_at_least_zero(json!({"heater_position": -1})),
                 case::heater_position_at_most_one(json!({"heater_position": 2})),
                 case::thermostat_position_at_least_zero(json!({"thermostat_position": -1})),
-                case::thermostat_position_at_most_one(json!({"thermostat_position": 2})),
+                case::thermostat_position_less_than_one(json!({"thermostat_position": 2})),
                 case::daily_losses_declared_greater_than_zero(json!({"daily_losses_declared": 0})),
                 case::heat_exchanger_surface_area_declared_greater_than_zero(json!({"heat_exchanger_surface_area_declared": 0})
                 ),
@@ -9253,50 +9991,18 @@ mod tests {
                 case::tank_volume_declared_greater_than_zero(json!({"tank_volume_declared": 0})),
             )]
             fn test_validate_range_constraints(valid_example: JsonValue, inputs: JsonValue) {
-                assert_range_constraints::<HeatSource>(valid_example, inputs);
+                assert_range_constraints::<HotWaterHeatSource>(valid_example, inputs);
             }
         }
     }
 
-    // def _hw_only_heat_pump_source(tank_is_integral: bool = False) -> dict[str, Any]:
-    //     """Return input data for a tank HeatSource holding a hot-water-only heat pump.
-    //
-    //     Args:
-    //         tank_is_integral: Whether the heat pump and tank form a single integral unit.
-    //
-    //     Returns:
-    //         A mapping of heat-source name to HeatPump_HWOnly input fields, for use as a tank
-    //         HeatSource entry in the integral-tank validator tests.
-    //     """
-    //     return {
-    //         "heat pump": {
-    //             "type": "HeatPump_HWOnly",
-    //             "Controlmax": "control max",
-    //             "Controlmin": "control min",
-    //             "EnergySupply": "mains elec",
-    //             "heater_position": 0.5,
-    //             "daily_losses_declared": 2.3,
-    //             "heat_exchanger_surface_area_declared": 1.3,
-    //             "tank_is_integral": tank_is_integral,
-    //             "in_use_factor_mismatch": 0.4,
-    //             "power_max": 10,
-    //             "tank_volume_declared": 10,
-    //             "test_data": {
-    //                 "M": {
-    //                     "cop_dhw": 2.5,
-    //                     "hw_tapping_prof_daily_total": 5.845,
-    //                     "energy_input_measured": 2.338,
-    //                     "power_standby": 0.02,
-    //                     "hw_vessel_loss_daily": 2.0,
-    //                 }
-    //             },
-    //             "vol_hw_daily_average": 10,
-    //         }
-    //     }
-
     /// Return input data for a tank HeatSource holding a hot-water-only heat pump.
-    fn hw_only_heat_pump_source(tank_is_integral: Option<bool>) -> JsonValue {
+    fn hw_only_heat_pump_source(
+        tank_is_integral: Option<bool>,
+        thermostat_position: Option<Option<f64>>, // in the upstream Python, "None" can be passed here, but should *not* be resolved to a default positive value - that's only for when this kwarg is not provided
+    ) -> JsonValue {
         let tank_is_integral = tank_is_integral.unwrap_or(false);
+        let thermostat_position = thermostat_position.unwrap_or(Some(0.66));
 
         json!({
             "heat pump": {
@@ -9305,6 +10011,7 @@ mod tests {
                 "Controlmin": "control min",
                 "EnergySupply": "mains elec",
                 "heater_position": 0.5,
+                "thermostat_position": thermostat_position,
                 "daily_losses_declared": 2.3,
                 "heat_exchanger_surface_area_declared": 1.3,
                 "tank_is_integral": tank_is_integral,
@@ -9323,6 +10030,62 @@ mod tests {
                 "vol_hw_daily_average": 10,
             }
         })
+    }
+
+    /// Return input data for tank HeatSource entries holding immersion heaters.
+    fn immersion_heater_sources(positions: &[(&str, f64, f64)]) -> JsonValue {
+        JsonValue::Object(
+            positions
+                .iter()
+                .map(|(name, heater_position, thermostat_position)| {
+                    (
+                        name.to_string(),
+                        json!({
+                            "type": "ImmersionHeater",
+                            "Controlmax": "control max",
+                            "Controlmin": "control min",
+                            "EnergySupply": "mains elec",
+                            "heater_position": heater_position,
+                            "thermostat_position": thermostat_position,
+                            "power": 12,
+                        }),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// Return input data for a tank HeatSource holding a solar thermal system.
+    fn solar_thermal_source(
+        heater_position: Option<f64>,
+        thermostat_position: Option<f64>,
+    ) -> JsonValue {
+        let heater_position = heater_position.unwrap_or(0.08);
+
+        let mut source = json!({
+            "type": "SolarThermalSystem",
+            "Controlmax": "control max",
+            "EnergySupply": "mains elec",
+            "area_module": 10,
+            "collector_mass_flow_rate": 1,
+            "first_order_hlc": 3.5,
+            "heater_position": heater_position,
+            "incidence_angle_modifier": 0.9,
+            "modules": 1,
+            "orientation360": 234,
+            "peak_collector_efficiency": 0.8,
+            "power_pump": 100,
+            "power_pump_control": 10,
+            "second_order_hlc": 0,
+            "solar_loop_piping_hlc": 0.5,
+            "sol_loc": "OUT",
+            "tilt": 56,
+        });
+        if let Some(thermostat_position) = thermostat_position {
+            source["thermostat_position"] = json!(thermostat_position);
+        }
+
+        json!({"solar": source})
     }
 
     mod smart_hot_water_tank {
@@ -9366,7 +10129,7 @@ mod tests {
         /// An integral tank must not declare a heat-exchanger surface area.
         fn test_integral_tank_forbids_heat_exchanger_area(valid_example: JsonValue) {
             let mut tank = valid_example;
-            tank["HeatSource"] = hw_only_heat_pump_source(true.into());
+            tank["HeatSource"] = hw_only_heat_pump_source(true.into(), Some(None));
             tank["heat_exchanger_surface_area"] = json!(1.2);
 
             let hot_water_source: HotWaterSourceDetails = serde_json::from_value(tank).unwrap();
@@ -9377,7 +10140,7 @@ mod tests {
         /// An integral tank with a HeatPump_HWOnly source may omit the exchanger area.
         fn test_integral_tank_allows_omitted_heat_exchanger_area(valid_example: JsonValue) {
             let mut tank = valid_example;
-            tank["HeatSource"] = hw_only_heat_pump_source(true.into());
+            tank["HeatSource"] = hw_only_heat_pump_source(true.into(), Some(None));
 
             let hot_water_source: HotWaterSourceDetails = serde_json::from_value(tank).unwrap();
             assert!(hot_water_source.validate().is_ok());
@@ -9387,7 +10150,7 @@ mod tests {
         /// A separate tank with a HeatPump_HWOnly source must declare the exchanger area.
         fn test_separate_tank_requires_heat_exchanger_area(valid_example: JsonValue) {
             let mut tank = valid_example;
-            tank["HeatSource"] = hw_only_heat_pump_source(None);
+            tank["HeatSource"] = hw_only_heat_pump_source(None, Some(None));
 
             let hot_water_source: HotWaterSourceDetails = serde_json::from_value(tank).unwrap();
             assert!(hot_water_source.validate().is_err());
@@ -9397,11 +10160,22 @@ mod tests {
         /// A separate tank with a HeatPump_HWOnly source must declare the exchanger area.
         fn test_separate_tank_accepts_heat_exchanger_area(valid_example: JsonValue) {
             let mut tank = valid_example;
-            tank["HeatSource"] = hw_only_heat_pump_source(None);
+            tank["HeatSource"] = hw_only_heat_pump_source(None, Some(None));
             tank["heat_exchanger_surface_area"] = json!(1.2);
 
             let hot_water_source: HotWaterSourceDetails = serde_json::from_value(tank).unwrap();
             assert!(hot_water_source.validate().is_ok());
+        }
+
+        #[rstest]
+        /// A heat source of a smart tank that declares a thermostat position is rejected.
+        fn test_declared_thermostat_position_rejected(valid_example: JsonValue) {
+            let mut tank = valid_example;
+            tank["HeatSource"] = hw_only_heat_pump_source(Some(true), Some(Some(0.66)));
+
+            let hot_water_source: HotWaterSourceDetails = serde_json::from_value(tank).unwrap();
+
+            assert!(hot_water_source.validate().is_err());
         }
     }
 
@@ -9516,6 +10290,91 @@ mod tests {
         )]
         fn test_validate_range_constraints(valid_example: JsonValue, inputs: JsonValue) {
             assert_range_constraints::<MechanicalVentilation>(valid_example, inputs);
+        }
+
+        #[rstest]
+        /// Test that leakage while stopped can be given for an intermittent extract fan
+        fn test_leakage_when_stopped_accepted_for_intermittent_fan(mut valid_example: JsonValue) {
+            valid_example["vent_type"] = json!(MechVentType::IntermittentMev);
+            valid_example["position_intake"] = json!(null);
+            valid_example["position_exhaust"] = json!({
+                "orientation360": 0,
+                "pitch": 90,
+                "mid_height_air_flow_path": 2.0,
+            });
+            valid_example["leakage_when_stopped"] = json!({
+                "back_draught_protection": json!(BackDraughtProtection::InternalDamper),
+                "diameter": json!(ExtractFanDiameter::Diameter100mm),
+            });
+
+            let mech_vent: MechanicalVentilation = serde_json::from_value(valid_example).unwrap();
+
+            if let MechanicalVentilation {
+                vent_data:
+                    MechVentData::IntermittentMev {
+                        leakage_when_stopped,
+                        ..
+                    },
+                ..
+            } = mech_vent
+            {
+                assert_eq!(
+                    leakage_when_stopped.back_draught_protection,
+                    BackDraughtProtection::InternalDamper
+                );
+                assert_eq!(
+                    leakage_when_stopped.diameter,
+                    ExtractFanDiameter::Diameter100mm
+                );
+            } else {
+                panic!("Expected MechanicalVentilation to have leakage_when_stopped");
+            }
+        }
+
+        #[rstest]
+        /// Test that an intermittent extract fan must state the leakage while stopped
+        fn test_leakage_when_stopped_required_for_intermittent_fan(mut valid_example: JsonValue) {
+            valid_example["vent_type"] = json!(MechVentType::IntermittentMev);
+            valid_example["position_intake"] = json!(null);
+            valid_example["position_exhaust"] = json!({
+                "orientation360": 0,
+                "pitch": 90,
+                "mid_height_air_flow_path": 2.0,
+            });
+            valid_example["leakage_when_stopped"] = json!(null);
+
+            assert!(
+                serde_json::from_value::<MechanicalVentilation>(valid_example.clone()).is_err()
+            );
+        }
+
+        #[rstest]
+        /// Test that leakage while stopped is rejected for a fan that never stops
+        fn test_leakage_when_stopped_rejected_for_continuously_running_fan(
+            mut valid_example: JsonValue,
+        ) {
+            valid_example["leakage_when_stopped"] = json!({
+                "back_draught_protection": json!(BackDraughtProtection::InternalDamper),
+                "diameter": json!(ExtractFanDiameter::Diameter100mm),
+            });
+
+            let mech_vent =
+                serde_json::from_value::<MechanicalVentilation>(valid_example.clone()).unwrap();
+
+            assert!(mech_vent.validate().is_err());
+        }
+
+        #[rstest]
+        /// Test that a fan size with no measured leakage data is rejected
+        ///
+        /// Fans without back-draught protection are only made in the smaller size.
+        fn test_leakage_when_stopped_rejects_unmeasured_combination() {
+            assert!(MechanicalVentilationLeakageWhenStopped {
+                back_draught_protection: BackDraughtProtection::None,
+                diameter: ExtractFanDiameter::Diameter150mm,
+            }
+            .validate()
+            .is_err());
         }
     }
 
@@ -10329,7 +11188,7 @@ mod tests {
                 serde_json::to_value(BuildingElement::Opaque {
                     is_unheated_pitched_roof: None,
                     pitch: 90.,
-                    orientation360: None,
+                    orientation360: Default::default(),
                     base_height: 0.0,
                     u_value_input: UValueInput::UValue { u_value: 0.3 },
                     areal_heat_capacity: 0.0,
@@ -10364,7 +11223,7 @@ mod tests {
                 serde_json::to_value(BuildingElement::Opaque {
                     is_unheated_pitched_roof: None,
                     pitch: 60.,
-                    orientation360: None,
+                    orientation360: Default::default(),
                     base_height: 0.0,
                     u_value_input: UValueInput::ThermalResistanceConstruction {
                         thermal_resistance_construction: 4.0,
@@ -10403,7 +11262,7 @@ mod tests {
                 serde_json::to_value(BuildingElement::Opaque {
                     is_unheated_pitched_roof: None,
                     pitch: 60.,
-                    orientation360: None,
+                    orientation360: Default::default(),
                     base_height: 0.0,
                     u_value_input: UValueInput::ThermalResistanceConstruction {
                         thermal_resistance_construction: 4.0,
@@ -10439,7 +11298,7 @@ mod tests {
                 serde_json::to_value(BuildingElement::Opaque {
                     is_unheated_pitched_roof: None,
                     pitch: 60.,
-                    orientation360: Some(0.0.into()),
+                    orientation360: 0.0.into(),
                     base_height: 0.5,
                     u_value_input: UValueInput::ThermalResistanceConstruction {
                         thermal_resistance_construction: 4.0,
@@ -10707,7 +11566,7 @@ mod tests {
                     solar_absorption_coeff: 0.8,
                     u_value_input: UValueInput::UValue { u_value: 1.2 },
                     pitch: 1.2,
-                    orientation360: Some(180.0.into()),
+                    orientation360: 180.0.into(),
                     base_height: 10.,
                     area: 24.0,
                     height: 3.0,
@@ -11320,7 +12179,31 @@ mod tests {
             assert_range_constraints::<ZoneInput>(valid_example, inputs);
         }
 
-        // not implementing tests for duplicate elements as this is not expected
+        // not implementing tests for duplicate elements as this is not expected given using set structures
+
+        /// A zone with no system omits the field or gives null; an empty list names no system.
+        #[rstest]
+        #[case("SpaceHeatSystem")]
+        #[case("SpaceCoolSystem")]
+        fn test_validate_system_list_not_empty(mut valid_example: JsonValue, #[case] field: &str) {
+            valid_example[field] = json!([]);
+
+            let zone: ZoneInput = serde_json::from_value(valid_example).unwrap();
+            assert!(zone.validate().is_err());
+        }
+
+        #[rstest]
+        #[case("SpaceHeatSystem")]
+        #[case("SpaceCoolSystem")]
+        fn test_single_item_system_list_accepted(
+            mut valid_example: JsonValue,
+            #[case] field: &str,
+        ) {
+            valid_example[field] = json!(["main"]);
+
+            let zone: ZoneInput = serde_json::from_value(valid_example).unwrap();
+            assert!(zone.validate().is_ok());
+        }
     }
 
     mod window_treatment {

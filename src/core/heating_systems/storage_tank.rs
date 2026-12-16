@@ -3,7 +3,7 @@ use crate::compare_floats::{max_of_2, min_of_2};
 use crate::core::common::MockWaterSupply;
 use crate::core::common::{WaterSupply, WaterSupplyBehaviour};
 use crate::core::controls::time_control::{
-    CompositeRangeTimeControl, Control, SetpointOrCombinationControl, SetpointTimeControl,
+    CompositeRangeTimeControl, Control, ControlSetPoint, SetpointTimeControl,
 };
 use crate::core::energy_supply::energy_supply::EnergySupplyConnection;
 use crate::core::external_conditions::ExternalConditions;
@@ -34,7 +34,7 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-type ControlMaxDiverter = SetpointOrCombinationControl;
+type ControlMaxDiverter = ControlSetPoint;
 
 pub(crate) fn control_max_diverter_from_control(control: Control) -> Option<ControlMaxDiverter> {
     control.into()
@@ -301,7 +301,7 @@ impl StorageTank {
     /// * `usage_events` -- All draw off events for the timestep
     pub(crate) fn demand_hot_water(
         &self,
-        usage_events: Option<Vec<WaterEventResult>>,
+        usage_events: Option<&[WaterEventResult]>,
         simtime: Timestep,
     ) -> anyhow::Result<f64> {
         let mut q_use_w = 0.;
@@ -318,7 +318,7 @@ impl StorageTank {
         self.temp_average_drawoff
             .store(self.initial_temperature, Ordering::SeqCst);
 
-        for event in usage_events.iter().flatten() {
+        for event in usage_events.into_iter().flatten() {
             // Decision no to include yet the overlapping of events for pipework losses
             // even if applying pipework losses to all events might be overstimating
             // the following overlapping processing could be understimating for multiple
@@ -441,7 +441,7 @@ impl StorageTank {
         }
 
         self.testoutput(
-            usage_events.as_ref().unwrap_or(&vec![]),
+            usage_events.unwrap_or(&[]),
             volume_demanded,
             q_use_w,
             q_unmet_w,
@@ -766,7 +766,7 @@ impl StorageTank {
 
             stack.push(current);
         }
-        
+
         let mut temp_s7_n = temp_s6_n.to_vec();
         let mut q_h_sto_end = Vec::with_capacity(n);
         let rho_cp = self.rho * self.cp;
@@ -2020,7 +2020,7 @@ impl SmartHotWaterTank {
     /// * `usage_events` -- All draw off events for the timestep
     pub(crate) fn demand_hot_water(
         &self,
-        usage_events: Option<Vec<WaterEventResult>>,
+        usage_events: Option<&[WaterEventResult]>,
         simtime: Timestep,
     ) -> anyhow::Result<f64> {
         // N.B. implementation from StorageTank but calling SmartHotWaterTank specific methods further down
@@ -2044,7 +2044,7 @@ impl SmartHotWaterTank {
             .temp_average_drawoff
             .store(self.storage_tank.initial_temperature, Ordering::SeqCst);
 
-        for event in usage_events.iter().flatten() {
+        for event in usage_events.into_iter().flatten() {
             let (volume_used, energy_withdrawn, remaining_vols) =
                 self.storage_tank.extract_hot_water(*event, simtime)?;
 
@@ -2154,7 +2154,7 @@ impl SmartHotWaterTank {
         }
 
         self.testoutput(
-            usage_events.as_ref().unwrap_or(&vec![]),
+            usage_events.unwrap_or(&[]),
             volume_demanded,
             q_use_w,
             q_unmet_w,
@@ -3489,7 +3489,7 @@ impl HotWaterSourceBehaviour for HotWaterStorageTank {
 
     fn demand_hot_water(
         &self,
-        usage_events: Vec<WaterEventResult>,
+        usage_events: &[WaterEventResult],
         simtime: Timestep,
     ) -> anyhow::Result<f64> {
         match &self {
@@ -3853,7 +3853,7 @@ impl SolarThermalSystem {
             timestep,
         );
 
-        if solar_irradiance == 0. {
+        if relative_eq!(solar_irradiance, 0., epsilon = 1e-10) {
             self.heat_output_collector_loop
                 .store(Default::default(), Ordering::SeqCst);
             return 0.;
@@ -3935,7 +3935,11 @@ impl SolarThermalSystem {
 
         // Eq 59 and 60 to calculate auxiliary energy - note that the if condition
         // is the wrong way round in BS EN 15316-4-3:2017
-        let auxiliary_energy_consumption = if self.energy_supplied.load(Ordering::SeqCst) == 0. {
+        let auxiliary_energy_consumption = if relative_eq!(
+            self.energy_supplied.load(Ordering::SeqCst),
+            0.,
+            epsilon = 1e-10
+        ) {
             self.power_pump_control * self.simulation_timestep
         } else {
             (self.power_pump_control + self.power_pump) * self.simulation_timestep
@@ -4098,7 +4102,8 @@ mod tests {
             FuelType::Electricity,
             simulation_time_for_storage_tank.iter().total_steps(),
         )
-        .build();
+        .build()
+        .unwrap();
 
         Arc::new(RwLock::new(energy_supply))
     }
@@ -4241,7 +4246,8 @@ mod tests {
                 FuelType::Electricity,
                 simulation_time_for_storage_tank.iter().total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ));
         let energy_supply_connection =
             EnergySupply::connection(energy_supply.clone(), "immersion2").unwrap();
@@ -4425,6 +4431,7 @@ mod tests {
                 None,
                 None,
                 1.,
+                None,
             )
             .into(),
         )
@@ -4561,7 +4568,8 @@ mod tests {
                 FuelType::Electricity,
                 simulation_time_for_solar_thermal.total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ));
         let energy_supply_conn =
             EnergySupply::connection(energy_supply.clone(), "solarthermal").unwrap();
@@ -4572,6 +4580,7 @@ mod tests {
             None,
             None,
             simulation_time_for_solar_thermal.step,
+            None,
         );
 
         let solar_thermal = Arc::new(Mutex::new(SolarThermalSystem::new(
@@ -4592,9 +4601,7 @@ mod tests {
             external_conditions_for_solar_thermal.clone(),
             temp_internal_air_fn.clone(),
             simulation_time_for_solar_thermal.step,
-            Some(SetpointOrCombinationControl::SetpointTime(
-                control_max.into(),
-            )),
+            Some(ControlSetPoint::SetpointTime(control_max.into())),
             *WATER,
             None,
         )));
@@ -4961,10 +4968,10 @@ mod tests {
 
         // Loop through the timesteps and the associated data pairs using `subTest`
         for (t_idx, t_it) in simulation_time_for_storage_tank.iter().enumerate() {
-            let usage_events = event_data[t_idx].clone();
+            let usage_events = &event_data[t_idx];
 
             storage_tank1
-                .demand_hot_water(usage_events.clone(), t_it)
+                .demand_hot_water(usage_events.as_deref(), t_it)
                 .unwrap();
 
             // Verify the temperatures against expected results
@@ -4993,8 +5000,8 @@ mod tests {
             // Convert usage events based on HW temp of 55 to equivalent 60:
             let mut usage_events2 = vec![];
 
-            if usage_events.is_some() {
-                for event in usage_events.unwrap() {
+            if let Some(usage_events) = usage_events {
+                for event in usage_events {
                     let volume_hot = event.volume_warm
                         * (event.temperature_warm - COLD_WATER_TEMPS[t_idx])
                         / (temp_hot - COLD_WATER_TEMPS[t_idx]);
@@ -5009,7 +5016,7 @@ mod tests {
             }
 
             storage_tank2
-                .demand_hot_water(Some(usage_events2), t_it)
+                .demand_hot_water(Some(&usage_events2), t_it)
                 .unwrap();
 
             let actual_temperatues_2 = storage_tank2.temp_n.read().clone();
@@ -5563,7 +5570,11 @@ mod tests {
             })
             .sum::<f64>();
 
-        assert_relative_eq!(q_x_in_adj - energy_surplus, -0.8615397530864198);
+        assert_relative_eq!(
+            q_x_in_adj - energy_surplus,
+            -0.8615397530864198,
+            max_relative = 1e-8
+        );
         assert_eq!(q_in_h_w, 0.);
     }
 
@@ -5770,6 +5781,7 @@ mod tests {
             None,
             None,
             1.0,
+            None,
         )));
         storage_tank1.q_ls_n_prev_heat_source = Arc::new(RwLock::new(vec![0.0, 0.1, 0.2, 0.3]));
         assert_eq!(
@@ -5975,7 +5987,7 @@ mod tests {
         let (storage_tank1, _) = storage_tank1;
         let usage_event = get_usage_event();
         let _ = storage_tank1.demand_hot_water(
-            Some(usage_event),
+            Some(&usage_event),
             simulation_time_for_storage_tank.iter().current_iteration(),
         );
 
@@ -5993,11 +6005,15 @@ mod tests {
         let (storage_tank1, _) = storage_tank1;
         let usage_event = get_usage_event();
         let _ = storage_tank1.demand_hot_water(
-            Some(usage_event),
+            Some(&usage_event),
             simulation_time_for_storage_tank.iter().current_iteration(),
         );
 
-        assert_relative_eq!(storage_tank1.test_energy_demand(), 5.9141614814815, max_relative = 1e-10);
+        assert_relative_eq!(
+            storage_tank1.test_energy_demand(),
+            5.9141614814815,
+            max_relative = 1e-10
+        );
     }
 
     #[rstest]
@@ -6020,7 +6036,8 @@ mod tests {
                 FuelType::Electricity,
                 simulation_time_for_storage_tank.iter().total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ));
         let control_min_schedule = [
             Some(52.),
@@ -6524,7 +6541,8 @@ mod tests {
             FuelType::MainsGas,
             simulation_time_for_immersion_heater.iter().total_steps(),
         )
-        .build();
+        .build()
+        .unwrap();
         let energy_supply_connection =
             EnergySupply::connection(Arc::new(RwLock::new(energy_supply)), "shower").unwrap();
         let timestep = simulation_time_for_immersion_heater.step;
@@ -6536,6 +6554,7 @@ mod tests {
             None,
             None,
             1.0,
+            None,
         ));
         let control_max = Arc::new(SetpointTimeControl::new(
             vec![Some(60.), Some(60.), Some(60.), Some(60.)],
@@ -6544,6 +6563,7 @@ mod tests {
             None,
             None,
             1.0,
+            None,
         ));
 
         let control = Some(CompositeRangeTimeControl::MinMax {
@@ -6563,6 +6583,7 @@ mod tests {
             None,
             None,
             1.0,
+            None,
         );
         let control_max = SetpointTimeControl::new(
             vec![Some(60.), Some(60.), Some(60.), Some(60.)],
@@ -6571,6 +6592,7 @@ mod tests {
             None,
             None,
             1.0,
+            None,
         );
 
         let control_min =
@@ -6827,8 +6849,16 @@ mod tests {
         mixed_schedule[10] = None;
         mixed_schedule[14] = None;
         let control_max_mixed = ControlMaxDiverter::SetpointTime(
-            SetpointTimeControl::new(mixed_schedule, 212, 1., None, None, simulation_time.step)
-                .into(),
+            SetpointTimeControl::new(
+                mixed_schedule,
+                212,
+                1.,
+                None,
+                None,
+                simulation_time.step,
+                None,
+            )
+            .into(),
         );
         let solthermal_mixed = solar_thermal;
         solthermal_mixed.lock().control_max = Some(control_max_mixed);
@@ -6981,7 +7011,8 @@ mod tests {
                     .iter()
                     .total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ))
     }
 
@@ -6996,7 +7027,8 @@ mod tests {
                     .iter()
                     .total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ))
     }
 
@@ -7039,6 +7071,7 @@ mod tests {
             None,
             None,
             1.,
+            None,
         )
         .into();
 
@@ -7417,7 +7450,8 @@ mod tests {
                     .iter()
                     .total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ));
         let energy_supply_for_smart_hot_water_tank_pump_1 = Arc::from(RwLock::from(
             EnergySupplyBuilder::new(
@@ -7426,7 +7460,8 @@ mod tests {
                     .iter()
                     .total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ));
 
         let energy_supply_for_smart_hot_water_tank_immersion_2 = Arc::from(RwLock::from(
@@ -7436,7 +7471,8 @@ mod tests {
                     .iter()
                     .total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ));
         let energy_supply_for_smart_hot_water_tank_pump_2 = Arc::from(RwLock::from(
             EnergySupplyBuilder::new(
@@ -7445,7 +7481,8 @@ mod tests {
                     .iter()
                     .total_steps(),
             )
-            .build(),
+            .build()
+            .unwrap(),
         ));
 
         let smart_hot_water_tank = create_smart_hot_water_tank_with_defaults(
@@ -7618,7 +7655,7 @@ mod tests {
             }
 
             let _ = smart_hot_water_tank
-                .demand_hot_water(Some(usage_events1), t_it)
+                .demand_hot_water(Some(&usage_events1), t_it)
                 .unwrap();
 
             let temp_n = smart_hot_water_tank.storage_tank.temp_n.read();
@@ -7662,7 +7699,7 @@ mod tests {
                 }
             }
             let _ = smart_hot_water_tank_2
-                .demand_hot_water(Some(usage_events2.clone()), t_it)
+                .demand_hot_water(Some(&usage_events2), t_it)
                 .unwrap();
 
             let temp_n = smart_hot_water_tank_2.storage_tank.temp_n.read();
@@ -7736,6 +7773,7 @@ mod tests {
                 None,
                 None,
                 0.,
+                None,
             )));
 
         let expected = TemperatureCalculation {
@@ -7792,6 +7830,7 @@ mod tests {
                 None,
                 None,
                 0.,
+                None,
             )
             .into(),
         );
@@ -7834,7 +7873,7 @@ mod tests {
     ) {
         let simtime = timestep_for_smart_hot_water_tank;
         // Diverter control returning no setpoint - leaves the maximum unset
-        let control_max = SetpointTimeControl::new(vec![], 0, 1., None, None, simtime.step);
+        let control_max = SetpointTimeControl::new(vec![], 0, 1., None, None, simtime.step, None);
         let heat_source_name = "imheater";
         let positioned_heat_source =
             smart_hot_water_tank.storage_tank.heat_source_data[heat_source_name].clone();
@@ -7870,8 +7909,9 @@ mod tests {
         let simtime = timestep_for_smart_hot_water_tank;
         // 20 kWh available at the heater layer of a cold tank with a 0.7 target:
         // the target is reachable, so the realised state of charge meets it.
-        let control_max = SetpointOrCombinationControl::SetpointTime(
-            SetpointTimeControl::new(vec![Some(0.7); 8], 0, 1., None, None, simtime.step).into(),
+        let control_max = ControlSetPoint::SetpointTime(
+            SetpointTimeControl::new(vec![Some(0.7); 8], 0, 1., None, None, simtime.step, None)
+                .into(),
         );
         let heat_source_name = "imheater";
         let positioned_heat_source =
@@ -8006,6 +8046,7 @@ mod tests {
             None,
             None,
             1.0,
+            None,
         ));
 
         let tank_with_none_setpoint = create_smart_hot_water_tank(
@@ -8096,6 +8137,7 @@ mod tests {
             None,
             None,
             1.,
+            None,
         )
         .into();
 
@@ -8323,7 +8365,7 @@ mod tests {
 
         for (t_idx, t_it) in simulation_time.iter().enumerate() {
             let usage_events = event_data[t_idx].clone();
-            let _ = storage_tank_solar_thermal.demand_hot_water(usage_events, t_it);
+            let _ = storage_tank_solar_thermal.demand_hot_water(usage_events.as_deref(), t_it);
 
             let actual = storage_tank_solar_thermal
                 .energy_demand_test

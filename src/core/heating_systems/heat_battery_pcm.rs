@@ -2,7 +2,7 @@ use crate::compare_floats::min_of_2;
 /// This module provides object(s) to model the behaviour of heat batteries.
 use crate::core::common::{WaterSupply, WaterSupplyBehaviour};
 use crate::core::controls::time_control::{
-    ChargeControl, CompositeRangeTimeControl, RangeTimeControl, SetpointOrCombinationControl,
+    ChargeControl, CompositeRangeTimeControl, ControlSetPoint, RangeTimeControl,
 };
 use crate::core::energy_supply::energy_supply::{EnergySupply, EnergySupplyConnection};
 use crate::core::external_conditions::ExternalConditions;
@@ -31,6 +31,7 @@ use crate::input::{
     HeatBattery as HeatBatteryInput, HeatSourceWetDetails, PcmBatteryChargingConfiguration,
     ScheduleUnit,
 };
+use crate::warnings::{maybe_warning, ResultWithWarning, Warning};
 use accurate::{sum::Sum2, traits::*};
 use anyhow::{anyhow, bail, Ok};
 use approx::relative_eq;
@@ -333,7 +334,7 @@ impl HeatBatteryPcmServiceWaterDirect {
 
     pub(crate) fn demand_hot_water(
         &self,
-        usage_events: Option<Vec<WaterEventResult>>,
+        usage_events: Option<&[WaterEventResult]>,
         simtime: Timestep,
     ) -> anyhow::Result<f64> {
         let mut energy_demand = 0.;
@@ -399,7 +400,7 @@ impl HeatBatteryPcmServiceWaterDirect {
 pub struct HeatBatteryPcmServiceSpace {
     heat_battery: Arc<RwLock<HeatBatteryPcm>>,
     service_name: ArcStr,
-    control: SetpointOrCombinationControl,
+    control: ControlSetPoint,
 }
 
 /// An object to represent a space heating service provided by a heat_battery to e.g. radiators.
@@ -410,7 +411,7 @@ impl HeatBatteryPcmServiceSpace {
     pub(crate) fn new(
         heat_battery: Arc<RwLock<HeatBatteryPcm>>,
         service_name: ArcStr,
-        control: SetpointOrCombinationControl,
+        control: ControlSetPoint,
     ) -> Self {
         Self {
             heat_battery,
@@ -708,7 +709,7 @@ impl HeatBatteryPcm {
         estimated_outlet_temp: Option<f64>,
         output_detailed_results: Option<bool>,
         primary_pipework: Option<Vec<Pipework>>,
-    ) -> anyhow::Result<Self> {
+    ) -> ResultWithWarning<Self, anyhow::Error, String> {
         // 20secs is the current preferred timestep to run the heat battery iterative calculations
         let hb_time_step = hb_time_step.unwrap_or(DEFAULT_TIME_STEP_SECONDS);
         let n_layers = n_layers.unwrap_or(DEFAULT_N_LAYERS);
@@ -743,6 +744,31 @@ impl HeatBatteryPcm {
         // Warn when temperature-based schedules exceed the heat source's flow
         // temperature limit — the battery cannot reach those targets, so
         // charging will cycle inefficiently and may degrade performance.
+
+        // inline this function within constructor so it is not callable outside of it and check not needed
+        fn warn_if_schedule_exceeds_flow_temp(
+            source_name: &str,
+            source: &HeatBatteryChargingSource,
+            temp_flow_max: f64,
+            simtime_iterator: &SimulationTimeIterator,
+        ) -> Option<impl Warning> {
+            let mut temp_observed_max = temp_flow_max;
+            for _ in simtime_iterator.clone() {
+                let (lower, upper) = source.control.setpnt(simtime_iterator.current_iteration());
+                if let Some(lower) = lower {
+                    temp_observed_max = lower.max(temp_observed_max);
+                }
+                if let Some(upper) = upper {
+                    temp_observed_max = upper.max(temp_observed_max);
+                }
+            }
+
+            (temp_observed_max > temp_flow_max)
+                .then(|| format!("Heat battery charging source '{source_name}': schedule contains temperature setpoints up to {temp_observed_max}°C, which exceeds temp_flow_limit_upper ({temp_flow_max}°C). The heat source cannot deliver heat at temperatures above its flow limit, which may severely degrade charging performance."))
+        }
+
+        let mut warnings: Vec<String> = vec![];
+
         for (source_name, src) in &heat_source_data.clone().unwrap_or_default() {
             if let HeatBatteryChargingSource {
                 type_data: ChargingSourceTypeSpecificData::HeatSourceWet { temp_flow_max, .. },
@@ -750,12 +776,14 @@ impl HeatBatteryPcm {
                 ..
             } = &**src
             {
-                HeatBatteryPcm::warn_if_schedule_exceeds_flow_temp(
+                if let Some(warning) = warn_if_schedule_exceeds_flow_temp(
                     &source_name.to_string(),
                     src.as_ref(),
                     *temp_flow_max,
                     simulation_time,
-                )?;
+                ) {
+                    warnings.push(warning.to_string());
+                }
             }
             if src.schedule_unit == ScheduleUnit::Temperature {}
         }
@@ -841,9 +869,9 @@ impl HeatBatteryPcm {
 
         let temp_diff_rated_losses = max_temp_of_charge - TEMP_AMBIENT_RATED_LOSSES_C;
         if temp_diff_rated_losses <= 0.0 {
-            bail!(
+            return ResultWithWarning::Err(anyhow!(
                 "Heat battery max_temperature must exceed the rated-loss reference ambient temperature ({TEMP_AMBIENT_RATED_LOSSES_C} °C)."
-            );
+            ));
         }
         // Cumulative energy delivered to each service over the whole calculation, in kWh
         // (across all units). Unlike __service_results this is never reset at timestep end; it
@@ -859,11 +887,11 @@ impl HeatBatteryPcm {
         if max_temp_of_charge < temp_ref
             || relative_eq!(max_temp_of_charge, temp_ref, epsilon = 1e-10)
         {
-            bail!(
+            return ResultWithWarning::Err(anyhow!(
                 "HeatBatteryPCM: max_temperature ({max_temp_of_charge} °C) must be 
                 greater than the SOC reference temperature ({temp_ref} °C). 
                 A battery with zero storable energy cannot function."
-            );
+            ));
         }
         let energy_stored_max = HeatBatteryPcm::calculate_layer_energy_stored(
             max_temp_of_charge,
@@ -874,7 +902,8 @@ impl HeatBatteryPcm {
             heat_storage_kj_per_k_during / n_layers as f64,
             heat_storage_kj_per_k_above / n_layers as f64,
         ) * n_layers as f64;
-        Ok(Self {
+
+        let battery = Self {
             hb_time_step,
             n_layers,
             initial_inlet_temp,
@@ -924,36 +953,13 @@ impl HeatBatteryPcm {
             flag_1_warning: [true; 2],
             temp_ref: temp_min_useful.unwrap_or(0.),
             pipework,
-        })
+        };
+
+        let warning = (!warnings.is_empty()).then(|| warnings.iter().join("; "));
+
+        maybe_warning(battery, warning)
     }
 
-    fn warn_if_schedule_exceeds_flow_temp(
-        _source_name: &str,
-        source: &HeatBatteryChargingSource,
-        temp_flow_max: f64,
-        simtime_iterator: &SimulationTimeIterator,
-    ) -> anyhow::Result<()> {
-        if simtime_iterator.current_index() != 0 {
-            bail!(
-                "warn_if_schedule_exceeds_flow_temp must not be called after the simulation has started, as it resets simulation_time."
-            )
-        }
-        let mut temp_observed_max = temp_flow_max;
-        for _ in simtime_iterator.clone() {
-            let (lower, upper) = source.control.setpnt(simtime_iterator.current_iteration());
-            if let Some(lower) = lower {
-                temp_observed_max = lower.max(temp_observed_max);
-            }
-            if let Some(upper) = upper {
-                temp_observed_max = upper.max(temp_observed_max);
-            }
-        }
-        if temp_observed_max > temp_flow_max {
-            // TODO: pass out warning to explicit calculation result
-        }
-
-        Ok(())
-    }
     /// Calculate energy stored in a single layer above a reference temperature.
     ///
     /// Accounts for the three thermal regimes of PCM:
@@ -1229,7 +1235,7 @@ impl HeatBatteryPcm {
     pub(crate) fn create_service_space_heating(
         heat_battery: Arc<RwLock<Self>>,
         service_name: &str,
-        control: SetpointOrCombinationControl,
+        control: ControlSetPoint,
     ) -> anyhow::Result<HeatBatteryPcmServiceSpace> {
         Self::create_service_connection(heat_battery.clone(), service_name)?;
         Ok(HeatBatteryPcmServiceSpace::new(
@@ -3358,13 +3364,16 @@ type ResultPerTimestep = IndexMap<(ArcStr, Option<ArcStr>), Vec<ResultParamValue
 mod tests {
     use super::*;
     use crate::core::common::{MockWaterSupply, VaryingTempWaterSupply};
-    use crate::core::controls::time_control::{ChargeControl, SetpointTimeControl};
+    use crate::core::controls::time_control::{
+        ChargeControl, CombinationTimeControl, SetpointTimeControl, TimeControl,
+    };
     use crate::core::energy_supply::energy_supply::{
         EnergySupply, EnergySupplyBuilder, EnergySupplyConnection,
     };
     use crate::core::external_conditions::{DaylightSavingsConfig, ExternalConditions};
     use crate::core::simulation_time::{SimulationTime, SimulationTimeIterator, Timestep};
     use crate::core::water_heat_demand::misc::WaterEventResultType;
+    use crate::corpus::external_air_temp_with_offset_fn;
     use crate::input::{
         ControlLogicType, ExternalSensor, FuelType, HeatBattery as HeatBatteryInput,
         HeatSourceWetDetails, PcmBatteryChargingConfiguration,
@@ -3466,6 +3475,7 @@ mod tests {
             simulation_time_iterator,
         )
     }
+
     fn create_heat_battery_details(
         simultaneuous_charging_and_discharging: Option<bool>,
         max_temperature: Option<f64>,
@@ -3527,7 +3537,7 @@ mod tests {
             vec![Some(0.2)],
             None,
             None,
-            Some(external_conditions.into()),
+            Some(external_air_temp_with_offset_fn(external_conditions.into())),
             Some(external_sensor),
             None,
             Default::default(),
@@ -3558,9 +3568,8 @@ mod tests {
             HeatBatteryPcmTestOverrides::default(),
         )
     }
+
     /// Creates a default heat battery with the given overrides.
-    /// # Arguments
-    ///
     /// * `control` - The charge control for the heat battery.
     /// * `_output_detailed_results` - Whether to output detailed results.
     /// * `overrides` - The overrides for the heat battery configuration.
@@ -3577,7 +3586,9 @@ mod tests {
             .unwrap_or_else(|| "WaterHeating".to_string());
         let simulation_time = simulation_time();
         let energy_supply: Arc<RwLock<EnergySupply>> = Arc::new(RwLock::new(
-            EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps()).build(),
+            EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps())
+                .build()
+                .unwrap(),
         ));
         let external_conditions = external_conditions(simulation_time);
         let energy_supply_connection: EnergySupplyConnection =
@@ -3612,7 +3623,16 @@ mod tests {
     }
 
     fn create_setpoint_time_control(schedule: Vec<Option<f64>>) -> Arc<SetpointTimeControl> {
-        SetpointTimeControl::new(schedule, 0, 1., Default::default(), Default::default(), 1.).into()
+        SetpointTimeControl::new(
+            schedule,
+            0,
+            1.,
+            Default::default(),
+            Default::default(),
+            1.,
+            None,
+        )
+        .into()
     }
 
     fn get_service_names_from_results(heat_battery: Arc<RwLock<HeatBatteryPcm>>) -> Vec<ArcStr> {
@@ -3803,7 +3823,7 @@ mod tests {
         let heat_battery_service = HeatBatteryPcmServiceSpace::new(
             heat_battery.clone(),
             SERVICE_NAME.into(),
-            SetpointOrCombinationControl::SetpointTime(service_control_on),
+            ControlSetPoint::SetpointTime(service_control_on),
         );
 
         assert!(heat_battery_service.is_on(timestep));
@@ -3813,7 +3833,7 @@ mod tests {
         let heat_battery_service: HeatBatteryPcmServiceSpace = HeatBatteryPcmServiceSpace::new(
             heat_battery,
             SERVICE_NAME.into(),
-            SetpointOrCombinationControl::SetpointTime(service_control_off),
+            ControlSetPoint::SetpointTime(service_control_off),
         );
 
         assert!(!heat_battery_service.is_on(timestep));
@@ -4040,7 +4060,7 @@ mod tests {
         let heat_battery_space = HeatBatteryPcmServiceSpace::new(
             heat_battery,
             SERVICE_NAME.into(),
-            SetpointOrCombinationControl::SetpointTime(ctrl),
+            ControlSetPoint::SetpointTime(ctrl),
         );
 
         assert_eq!(
@@ -4059,7 +4079,7 @@ mod tests {
         let heat_battery_space = HeatBatteryPcmServiceSpace::new(
             heat_battery,
             SERVICE_NAME.into(),
-            SetpointOrCombinationControl::SetpointTime(ctrl),
+            ControlSetPoint::SetpointTime(ctrl),
         );
 
         assert_eq!(heat_battery_space.in_required_period(timestep), Some(true));
@@ -4080,7 +4100,7 @@ mod tests {
         let heat_battery_space = HeatBatteryPcmServiceSpace::new(
             heat_battery,
             SERVICE_NAME.into(),
-            SetpointOrCombinationControl::SetpointTime(ctrl),
+            ControlSetPoint::SetpointTime(ctrl),
         );
         let result = heat_battery_space
             .demand_energy(
@@ -4111,7 +4131,7 @@ mod tests {
         let heat_battery_service: HeatBatteryPcmServiceSpace = HeatBatteryPcmServiceSpace::new(
             heat_battery,
             SERVICE_NAME.into(),
-            SetpointOrCombinationControl::SetpointTime(service_control_off),
+            ControlSetPoint::SetpointTime(service_control_off),
         );
 
         let result = heat_battery_service
@@ -4172,7 +4192,7 @@ mod tests {
         let service = HeatBatteryPcm::create_service_space_heating(
             heat_battery.clone(),
             "new_service",
-            SetpointOrCombinationControl::SetpointTime(control),
+            ControlSetPoint::SetpointTime(control),
         )
         .unwrap();
 
@@ -4181,6 +4201,90 @@ mod tests {
             .read()
             .energy_supply_connections
             .contains_key("new_service"));
+    }
+
+    /// Return a CombinationTimeControl applying operation to two constant setpoints.
+    fn setpoint_combination(
+        operation: &str,
+        temps: [f64; 2],
+        simulation_time: SimulationTime,
+    ) -> ControlSetPoint {
+        let controls: IndexMap<ArcStr, TimeControl> = temps
+            .into_iter()
+            .enumerate()
+            .map(|(idx, temp)| {
+                (
+                    arcstr::format!("setpoint_{idx}"),
+                    TimeControl::Setpoint(Arc::new(SetpointTimeControl::new(
+                        vec![Some(temp); 2],
+                        0,
+                        1.,
+                        None,
+                        None,
+                        simulation_time.step,
+                        None,
+                    ))),
+                )
+            })
+            .collect();
+
+        CombinationTimeControl::new(
+            serde_json::from_value(
+                json!({"main": {"operation": operation, "controls": controls.keys().collect_vec()}}),
+            )
+            .unwrap(),
+            controls,
+        )
+        .unwrap().into()
+    }
+
+    #[fixture]
+    fn heat_battery(battery_control_off: Arc<ChargeControl>) -> Arc<RwLock<HeatBatteryPcm>> {
+        create_heat_battery(battery_control_off, None)
+    }
+
+    #[rstest]
+    /// Test that a space heating service reads its setpoint and required period
+    /// through a CombinationTimeControl, as the other wet heat sources' services do
+    fn test_create_service_space_heating_combination_control(
+        heat_battery: Arc<RwLock<HeatBatteryPcm>>,
+        simulation_time: SimulationTime,
+    ) {
+        let service = HeatBatteryPcm::create_service_space_heating(
+            heat_battery,
+            "space_service",
+            setpoint_combination("MAX", [18.0, 21.0], simulation_time),
+        )
+        .unwrap();
+
+        let timestep = simulation_time.iter().next().unwrap();
+
+        // MAX of the two setpoint schedules
+        assert_eq!(service.temp_setpnt(timestep), Some(21.0));
+        assert!(service.in_required_period(timestep).is_some_and(|x| x));
+    }
+
+    #[rstest]
+    /// Test that a hot water service reads its minimum and maximum setpoints
+    /// through CombinationTimeControls, as the other wet heat sources' services do
+    fn test_create_service_hot_water_regular_combination_control(
+        heat_battery: Arc<RwLock<HeatBatteryPcm>>,
+        simulation_time: SimulationTime,
+    ) {
+        let service = HeatBatteryPcm::create_service_hot_water_regular(
+            heat_battery,
+            "dhw_service",
+            CompositeRangeTimeControl::MinMax {
+                control_min: setpoint_combination("MAX", [45.0, 50.0], simulation_time),
+                control_max: setpoint_combination("MIN", [60.0, 65.0], simulation_time),
+            },
+        )
+        .unwrap();
+
+        let timestep = simulation_time.iter().next().unwrap();
+
+        // MAX of 45 and 50 for the minimum, MIN of 60 and 65 for the maximum
+        assert_eq!(service.setpnt(timestep), (Some(50.0), Some(60.0)));
     }
 
     #[rstest]
@@ -4301,7 +4405,7 @@ mod tests {
                 vec![Some(0.2), Some(0.3)],
                 None,
                 None,
-                Some(external_conditions.into()),
+                Some(external_air_temp_with_offset_fn(external_conditions.into())),
                 Some(external_sensor),
                 None,
                 Default::default(),
@@ -4500,7 +4604,7 @@ mod tests {
         }
 
         // Test with usage events
-        let usage_events = vec![
+        let usage_events = [
             WaterEventResult {
                 event_result_type: WaterEventResultType::Other,
                 temperature_warm: 40.0,
@@ -4518,7 +4622,7 @@ mod tests {
         ];
 
         let energy = service
-            .demand_hot_water(Some(usage_events), timestep)
+            .demand_hot_water(Some(&usage_events), timestep)
             .unwrap();
 
         assert_eq!(energy, 0.46581279161760664);
@@ -4607,7 +4711,7 @@ mod tests {
             [1.0, 1.5].into_iter().map(Into::into).collect(),
             None,
             None,
-            Some(external_conditions.into()),
+            Some(external_air_temp_with_offset_fn(external_conditions.into())),
             Some(external_sensor),
             None,
             Default::default(),
@@ -4680,7 +4784,9 @@ mod tests {
             [0.95, 0.99].into_iter().map(Into::into).collect(), // these values change the result
             None,
             None,
-            Some(external_conditions.clone().into()),
+            Some(external_air_temp_with_offset_fn(
+                external_conditions.clone().into(),
+            )),
             Some(external_sensor.clone()),
             None,
             Default::default(),
@@ -5144,7 +5250,8 @@ mod tests {
 
         let energy_supply: Arc<RwLock<EnergySupply>> = Arc::new(RwLock::new(
             EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time_iterator.total_steps())
-                .build(),
+                .build()
+                .unwrap(),
         ));
 
         let energy_supply_connection: EnergySupplyConnection =
@@ -5397,7 +5504,7 @@ mod tests {
         HeatBatteryPcm::create_service_space_heating(
             heat_battery.clone(),
             service_name,
-            SetpointOrCombinationControl::SetpointTime(control),
+            ControlSetPoint::SetpointTime(control),
         )
         .unwrap();
 
@@ -5939,7 +6046,7 @@ mod tests {
         .unwrap();
 
         // Test with different volume events
-        let usage_events = vec![
+        let usage_events = [
             WaterEventResult {
                 event_result_type: WaterEventResultType::Other, // the Python uses a nonexistent "HandWash" type here - this is the best equivalent
                 temperature_warm: 35.0,
@@ -5965,7 +6072,7 @@ mod tests {
 
         // Execute
         let energy = service
-            .demand_hot_water(usage_events.into(), simtime)
+            .demand_hot_water(Some(&usage_events), simtime)
             .unwrap();
 
         // Varify draw_off_water was called with correct volumes
@@ -5983,7 +6090,7 @@ mod tests {
         // Reset and test with single large volume
         volumes_container.write().clear();
 
-        let single_large_event = vec![WaterEventResult {
+        let single_large_event = [WaterEventResult {
             event_result_type: WaterEventResultType::Bath,
             temperature_warm: 40.0,
             volume_warm: 80.0,
@@ -5992,7 +6099,7 @@ mod tests {
         }];
 
         let energy_large = service
-            .demand_hot_water(single_large_event.into(), simtime)
+            .demand_hot_water(Some(&single_large_event), simtime)
             .unwrap();
 
         // For 40L: 10L@15°C + 20L@8°C + 10L@5°C
@@ -6001,7 +6108,7 @@ mod tests {
         // Now test with equivalent volume but as small draws
         volumes_container.write().clear();
 
-        let multiple_small_events = vec![
+        let multiple_small_events = [
             WaterEventResult {
                 event_result_type: WaterEventResultType::Other, // Python uses nonexistent type "Small" here
                 temperature_warm: 40.0,
@@ -6040,7 +6147,7 @@ mod tests {
         ];
 
         let energy_small_batches = service
-            .demand_hot_water(multiple_small_events.into(), simtime)
+            .demand_hot_water(Some(&multiple_small_events), simtime)
             .unwrap();
 
         // Small batches all get 15°C water, so should need less energy than large draw
@@ -6068,7 +6175,7 @@ mod tests {
             vec![Some(1.0), Some(1.5)],
             None,
             None,
-            Some(external_conditions.into()),
+            Some(external_air_temp_with_offset_fn(external_conditions.into())),
             Some(external_sensor),
             None,
             Default::default(),
@@ -6154,7 +6261,7 @@ mod tests {
             [1.5, 1.6].into_iter().map(Into::into).collect(),
             None,
             None,
-            Some(external_conditions.into()),
+            Some(external_air_temp_with_offset_fn(external_conditions.into())),
             Some(external_sensor),
             None,
             Default::default(),
@@ -6210,7 +6317,7 @@ mod tests {
             [1.5, 1.6].into_iter().map(Into::into).collect(),
             None,
             None,
-            Some(external_conditions.into()),
+            Some(external_air_temp_with_offset_fn(external_conditions.into())),
             Some(external_sensor),
             None,
             Default::default(),
@@ -6276,7 +6383,8 @@ mod tests {
 
         let energy_supply: Arc<RwLock<EnergySupply>> = Arc::new(RwLock::new(
             EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time_iterator.total_steps())
-                .build(),
+                .build()
+                .unwrap(),
         ));
 
         let energy_supply_connection: EnergySupplyConnection =
@@ -6673,7 +6781,9 @@ mod tests {
         ) -> Arc<RwLock<HeatBatteryPcm>> {
             let simulation_time = simulation_time();
             let energy_supply = Arc::new(RwLock::new(
-                EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps()).build(),
+                EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps())
+                    .build()
+                    .unwrap(),
             ));
             let external_conditions = external_conditions(simulation_time);
             let energy_supply_connection =
@@ -6906,7 +7016,9 @@ mod tests {
         ) -> Arc<RwLock<HeatBatteryPcm>> {
             // Create a battery in new-format mode with given sources and initial temp.
             let energy_supply = Arc::new(RwLock::new(
-                EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps()).build(),
+                EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps())
+                    .build()
+                    .unwrap(),
             ));
             let external_conditions = external_conditions(simulation_time);
             let energy_supply_connection =
@@ -7577,12 +7689,15 @@ mod tests {
             fn try_make_battery(
                 simulation_time: SimulationTime,
                 sources: IndexMap<ArcStr, Arc<HeatBatteryChargingSource>>,
-                temp_init: f64,
-            ) -> anyhow::Result<HeatBatteryPcm> {
+                temp_init: Option<f64>,
+            ) -> ResultWithWarning<HeatBatteryPcm, anyhow::Error, String> {
+                let temp_init = temp_init.unwrap_or(10.0);
+
                 // Create a battery in new-format mode with given sources and initial temp.
                 let energy_supply = Arc::new(RwLock::new(
                     EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps())
-                        .build(),
+                        .build()
+                        .unwrap(),
                 ));
                 let external_conditions = external_conditions(simulation_time);
                 let energy_supply_connection =
@@ -7612,7 +7727,7 @@ mod tests {
             fn make_battery(
                 simulation_time: SimulationTime,
                 sources: IndexMap<ArcStr, Arc<HeatBatteryChargingSource>>,
-                temp_init: f64,
+                temp_init: Option<f64>,
             ) -> Arc<RwLock<HeatBatteryPcm>> {
                 Arc::new(RwLock::new(
                     try_make_battery(simulation_time, sources, temp_init).unwrap(),
@@ -7625,7 +7740,7 @@ mod tests {
                 let source = make_direct_electric_source(simulation_time, None, None, 5.0, None);
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.into());
-                let battery = make_battery(simulation_time, sources, 10.0);
+                let battery = make_battery(simulation_time, sources, None);
 
                 assert_relative_eq!(
                     battery.read().temp_to_soc(10.0).unwrap(),
@@ -7645,7 +7760,7 @@ mod tests {
                 let source = make_direct_electric_source(simulation_time, None, None, 5.0, None);
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.into());
-                let battery = make_battery(simulation_time, sources, 10.0);
+                let battery = make_battery(simulation_time, sources, None);
 
                 assert_relative_eq!(
                     battery.read().temp_to_soc(50.0).unwrap(),
@@ -7665,7 +7780,7 @@ mod tests {
                 let source = make_direct_electric_source(simulation_time, None, None, 5.0, None);
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.into());
-                let battery = make_battery(simulation_time, sources, 10.0);
+                let battery = make_battery(simulation_time, sources, None);
                 let battery = battery.read();
 
                 assert_relative_eq!(battery.soc_to_temp(0.0), 10.0, epsilon = 1e-7);
@@ -7684,7 +7799,7 @@ mod tests {
                 let source = make_direct_electric_source(simulation_time, None, None, 5.0, None);
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.into());
-                let battery = make_battery(simulation_time, sources, 10.0);
+                let battery = make_battery(simulation_time, sources, None);
                 let battery = battery.read();
                 // Temperatures spanning: below transition (10–57), during (57–59), above (59–80)
                 for temp in [
@@ -7701,7 +7816,7 @@ mod tests {
                 let source = make_direct_electric_source(simulation_time, None, None, 5.0, None);
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.into());
-                let battery = make_battery(simulation_time, sources, 10.0);
+                let battery = make_battery(simulation_time, sources, None);
                 let battery = battery.read();
 
                 for soc in [0.0, 0.1, 0.3, 0.5, 0.7, 0.9, 1.0] {
@@ -7725,7 +7840,7 @@ mod tests {
                 ));
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.clone());
-                let battery = make_battery(simulation_time, sources, 10.0);
+                let battery = make_battery(simulation_time, sources, None);
                 let (lower, upper) = battery.read().resolve_setpoints(&source, timestep).unwrap();
                 // Both should be SOC values between 0 and 1
                 assert!(lower.unwrap() >= 0.0 && lower.unwrap() <= 1.0);
@@ -7750,7 +7865,7 @@ mod tests {
                 ));
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.clone());
-                let battery = make_battery(simulation_time, sources, 10.0);
+                let battery = make_battery(simulation_time, sources, None);
                 let (lower, upper) = battery.read().resolve_setpoints(&source, timestep).unwrap();
 
                 assert_relative_eq!(lower.unwrap(), 0.3, epsilon = 1e-10);
@@ -7775,7 +7890,7 @@ mod tests {
                 ));
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.clone());
-                let battery = make_battery(simulation_time, sources, 10.0);
+                let battery = make_battery(simulation_time, sources, Some(10.0));
                 battery
                     .read()
                     .determine_heat_source_switch_on("el", &source, timestep)
@@ -7799,7 +7914,7 @@ mod tests {
                 ));
                 let mut sources = IndexMap::new();
                 sources.insert("el".into(), source.clone());
-                let battery = make_battery(simulation_time, sources, 80.0);
+                let battery = make_battery(simulation_time, sources, Some(80.0));
                 battery
                     .read()
                     .charging_active
@@ -7817,21 +7932,26 @@ mod tests {
             }
 
             #[rstest]
-            #[ignore = "todo when warning is implemented"]
             fn test_warning_when_schedule_exceeds_flow_temp(simulation_time: SimulationTime) {
                 // Schedule with upper setpoint (70°C) above temp_flow_max (65°C)
-                let source = make_heat_source_wet_source(
+                let source = Arc::new(make_heat_source_wet_source(
                     simulation_time,
                     Some(50.0),
                     Some(70.0),
                     ScheduleUnit::Temperature,
-                );
-                let mut sources: IndexMap<ArcStr, HeatBatteryChargingSource> = IndexMap::new();
+                ));
+                let mut sources = IndexMap::new();
                 sources.insert("hp".into(), source);
+                let battery_result = try_make_battery(simulation_time, sources, None);
+                if let Some(warning) = battery_result.warning() {
+                    assert!(warning.contains("70"));
+                    assert!(warning.contains("65"));
+                } else {
+                    panic!("Expected warning");
+                }
             }
 
             #[rstest]
-            #[ignore = "todo when warning is implemented"]
             fn test_warning_when_lower_schedule_exceeds_flow_temp(simulation_time: SimulationTime) {
                 // Both setpoints exceed the limit; the maximum offending value is 75°C.
                 let source = make_heat_source_wet_source(
@@ -7840,8 +7960,14 @@ mod tests {
                     Some(75.0),
                     ScheduleUnit::Temperature,
                 );
-                let mut sources: IndexMap<ArcStr, HeatBatteryChargingSource> = IndexMap::new();
-                sources.insert("hp".into(), source);
+                let mut sources = IndexMap::new();
+                sources.insert("hp".into(), source.into());
+                let battery_result = try_make_battery(simulation_time, sources, None);
+                if let Some(warning) = battery_result.warning() {
+                    assert!(warning.contains("75"));
+                } else {
+                    panic!("Expected warning");
+                }
             }
 
             #[rstest]
@@ -7871,35 +7997,11 @@ mod tests {
                 let mut sources = IndexMap::new();
                 sources.insert("hp".into(), source.into());
 
-                assert!(try_make_battery(simulation_time, sources, 10.0).is_ok());
+                assert!(try_make_battery(simulation_time, sources, None).is_ok_with_no_warning());
             }
 
-            #[rstest]
-            fn test_schedule_validation_rejects_iterator_after_start(
-                simulation_time: SimulationTime,
-            ) {
-                let source = make_heat_source_wet_source(
-                    simulation_time,
-                    Some(50.0),
-                    Some(60.0),
-                    ScheduleUnit::Temperature,
-                );
-                let mut simulation_time_iterator = simulation_time.iter();
-                simulation_time_iterator.next();
-                simulation_time_iterator.next();
-
-                let error = HeatBatteryPcm::warn_if_schedule_exceeds_flow_temp(
-                    "hp",
-                    &source,
-                    50., // just send any temp flow max
-                    &simulation_time_iterator,
-                )
-                .unwrap_err();
-                assert_eq!(
-                    error.to_string(),
-                    "warn_if_schedule_exceeds_flow_temp must not be called after the simulation has started, as it resets simulation_time."
-                );
-            }
+            // test_schedule_validation_rejects_iterator_after_start is not necessary here as we
+            // are embedding the function to create warnings inside the constructor
         }
     }
 
@@ -7951,7 +8053,9 @@ mod tests {
             temp_internal_air_callback: TempInternalAirFn,
         ) -> Arc<RwLock<HeatBatteryPcm>> {
             let energy_supply = Arc::new(RwLock::new(
-                EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps()).build(),
+                EnergySupplyBuilder::new(FuelType::MainsGas, simulation_time.total_steps())
+                    .build()
+                    .unwrap(),
             ));
             let external_conditions = external_conditions(simulation_time);
             let energy_supply_connection =
@@ -8199,13 +8303,14 @@ mod tests {
             simulation_time_iterator: SimulationTimeIterator,
             external_conditions: ExternalConditions,
             battery_control: Arc<ChargeControl>,
-        ) -> anyhow::Result<HeatBatteryPcm> {
+        ) -> ResultWithWarning<HeatBatteryPcm, anyhow::Error, String> {
             let energy_supply = Arc::new(RwLock::new(
                 EnergySupplyBuilder::new(
                     FuelType::MainsGas,
                     simulation_time_iterator.total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             ));
             let energy_supply_connection =
                 EnergySupply::connection(energy_supply.clone(), "MaxTempValidation").unwrap();

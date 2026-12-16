@@ -585,7 +585,8 @@ mod tests {
                     FuelType::Electricity,
                     simulation_time.iter().total_steps(),
                 )
-                .build(),
+                .build()
+                .unwrap(),
             ));
             let energy_supply_conn =
                 EnergySupply::connection(energy_supply.clone(), "shower").unwrap();

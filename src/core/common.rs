@@ -44,6 +44,12 @@ impl From<&Arc<ColdWaterSource>> for WaterSupply {
     }
 }
 
+impl From<ColdWaterSource> for WaterSupply {
+    fn from(cold_water_source: ColdWaterSource) -> Self {
+        WaterSupply::ColdWaterSource(Arc::new(cold_water_source))
+    }
+}
+
 impl From<&Arc<Mutex<WwhrsInstantaneous>>> for WaterSupply {
     fn from(wwhrs: &Arc<Mutex<WwhrsInstantaneous>>) -> Self {
         WaterSupply::Wwhrs(wwhrs.clone())

@@ -17,6 +17,7 @@ pub mod read_weather_file;
 pub mod runner;
 pub mod statistics;
 pub mod summing;
+pub mod warnings;
 
 use crate::core::energy_supply::tariff_data::TariffData;
 use crate::core::external_conditions::ExternalConditions;
@@ -53,11 +54,13 @@ use std::io::{Read, Write};
 use std::ops::AddAssign;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, LazyLock};
+#[cfg(test)]
+use strum_macros::{EnumCount as EnumCountMacro, EnumIter};
 use thiserror::Error;
 use tracing::{debug, instrument};
 
-pub const HEM_VERSION: &str = "1.0.0a9";
-pub const HEM_VERSION_DATE: &str = "2026-07-29";
+pub const HEM_VERSION: &str = "1.0.0a10";
+pub const HEM_VERSION_DATE: &str = "2026-11-30";
 
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
@@ -236,7 +239,7 @@ pub fn run_project_from_input_file(
             let evaluation = CORE_SCHEMA_VALIDATOR.evaluate(&input);
             if !evaluation.flag().valid {
                 bail!(
-                    "Wrapper formed invalid JSON for the core schema: {}",
+                    "Input JSON failed a checked against the core HEM schema: {}",
                     evaluation
                         .iter_errors()
                         .map(|e| format!("{}: {}", e.instance_location, e.error))
@@ -586,6 +589,10 @@ pub static UNITS_MAP: LazyLock<IndexMap<&'static str, &'static str>> = LazyLock:
         ("internal air temp", "[deg C]"),
         ("space heat demand", "[kWh]"),
         ("space cool demand", "[kWh]"),
+        ("space heat demand unmet", "[kWh]"),
+        ("space cool demand unmet", "[kWh]"),
+        ("space heat demand unmet incremental", "[kWh]"),
+        ("space cool demand unmet incremental", "[kWh]"),
         (
             "hot water volume required from hot water source",
             "[litres]",
@@ -933,6 +940,31 @@ fn write_core_output_file_summary(
         ),
     ))?;
     writer.write_record(&blank_line)?;
+    writer.write_record(["Unmet Demand Summary"])?;
+    writer.write_record(["", "", "Total"])?;
+    writer.serialize((
+        "Space heat demand unmet incremental",
+        "kWh/m2",
+        format_value(
+            &output
+                .summary
+                .space_heat_demand_unmet_incremental_total_by_floor_area()
+                .into(),
+            &mut buf,
+        ),
+    ))?;
+    writer.serialize((
+        "Space cool demand unmet incremental",
+        "kWh/m2",
+        format_value(
+            &output
+                .summary
+                .space_cool_demand_unmet_incremental_total_by_floor_area()
+                .into(),
+            &mut buf,
+        ),
+    ))?;
+    writer.write_record(&blank_line)?;
     writer.write_record(["Energy Supply Summary"])?;
     writer.write_record(["", "kWh", "timestep", "month", "day", "hour of day"])?;
 
@@ -947,7 +979,7 @@ fn write_core_output_file_summary(
     ))?;
     writer.write_record(&blank_line)?;
 
-    let mut header_row = vec!["".to_owned(), "Total".to_owned()];
+    let mut header_row = vec!["".to_owned(), "".to_owned()];
     header_row.extend(output.summary.energy_supply.keys().map(|x| x.to_string()));
     writer.write_record(&header_row)?;
     let fields = [
@@ -1171,6 +1203,7 @@ impl EnergySupplyStat {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(test, derive(EnumCountMacro, EnumIter))]
 enum EnergySupplyStatKey {
     Generation,
     Consumption,
@@ -1540,6 +1573,8 @@ fn write_core_output_file_ventilation_detailed(
         "Air mass flow rate leaving through vents (openings in the external envelope)",
         "Air mass flow rate entering through envelope leakage",
         "Air mass flow rate leaving through envelope leakage",
+        "Air mass flow rate entering through stopped fans",
+        "Air mass flow rate leaving through stopped fans",
         "Air mass flow rate entering through combustion appliances",
         "Air mass flow rate leaving through combustion appliances",
         "Air mass flow rate entering through passive or hybrid duct",
@@ -1559,6 +1594,8 @@ fn write_core_output_file_ventilation_detailed(
         "[ACH]",
         "[Celsius]",
         "[Pa]",
+        "[kg/h]",
+        "[kg/h]",
         "[kg/h]",
         "[kg/h]",
         "[kg/h]",
@@ -1807,3 +1844,5 @@ static CORE_SCHEMA_VALIDATOR: LazyLock<Validator> = LazyLock::new(|| {
     let schema = serde_json::from_str(include_str!("../schemas/core-input.schema.json")).unwrap();
     jsonschema::validator_for(&schema).unwrap()
 });
+
+// skipping tests for writing output files as this is well enough tested in e2e tests
