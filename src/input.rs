@@ -4315,8 +4315,8 @@ pub enum ZoneTemperatureControlBasis {
 
 // From BR 443: The values under "horizontal" apply to heat flow
 // directions +/- 30 degrees from horizontal plane.
-pub(crate) const PITCH_LIMIT_HORIZ_CEILING: f64 = 60.0;
-pub(crate) const PITCH_LIMIT_HORIZ_FLOOR: f64 = 120.0;
+pub const PITCH_LIMIT_HORIZ_CEILING: f64 = 60.0;
+pub const PITCH_LIMIT_HORIZ_FLOOR: f64 = 120.0;
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
