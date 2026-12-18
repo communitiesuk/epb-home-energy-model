@@ -1095,10 +1095,7 @@ impl Boiler {
         cold_feed: WaterSupply,
         keep_hot_control: Option<Arc<OnOffTimeControl>>,
     ) -> anyhow::Result<BoilerServiceWaterCombi> {
-        boiler
-            .write()
-            .create_service_connection(service_name)
-            .unwrap();
+        boiler.write().create_service_connection(service_name)?;
 
         if let HotWaterSourceDetails::CombiBoiler {
             combi_type_specific_details:
