@@ -66,7 +66,6 @@ use crate::core::space_heat_demand::building_element::{
 use crate::core::space_heat_demand::internal_gains::{
     ApplianceGains, EventApplianceGains, Gains, InternalGains,
 };
-use crate::core::space_heat_demand::thermal_bridge::{ThermalBridge, ThermalBridging};
 use crate::core::space_heat_demand::ventilation::{
     InfiltrationVentilation, MechVentType, MechanicalVentilation, VentilationDetailedResult,
 };
@@ -4578,36 +4577,6 @@ fn schedule_event_from_input(
     )
 }
 
-fn thermal_bridging_from_input(input: &ThermalBridgingInput) -> ThermalBridging {
-    match input {
-        ThermalBridgingInput::Elements(input_bridges) => ThermalBridging::Bridges({
-            let mut bridges = IndexMap::new();
-            bridges.extend(input_bridges.iter().map(|(name, details)| {
-                (
-                    name.into(),
-                    match details {
-                        ThermalBridgingDetails::Linear {
-                            linear_thermal_transmittance,
-                            length,
-                            ..
-                        } => ThermalBridge::Linear {
-                            linear_thermal_transmittance: *linear_thermal_transmittance,
-                            length: *length,
-                        },
-                        ThermalBridgingDetails::Point {
-                            heat_transfer_coefficient,
-                        } => ThermalBridge::Point {
-                            heat_transfer_coefficient: *heat_transfer_coefficient,
-                        },
-                    },
-                )
-            }));
-            bridges
-        }),
-        ThermalBridgingInput::Number(num) => ThermalBridging::Number(*num),
-    }
-}
-
 fn zone_from_input(
     input: &ZoneInput,
     zone_name: &str,
@@ -4699,7 +4668,7 @@ fn zone_from_input(
                 ))
             })
             .collect::<anyhow::Result<IndexMap<ArcStr, Arc<BuildingElement>>>>()?,
-        thermal_bridging_from_input(&input.thermal_bridging),
+        input.thermal_bridging.clone().into(),
         infiltration_ventilation,
         external_conditions.air_temp(simulation_time_iterator.current_iteration()),
         input.temp_setpnt_init,

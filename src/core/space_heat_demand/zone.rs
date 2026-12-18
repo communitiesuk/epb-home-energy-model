@@ -4,9 +4,7 @@ use crate::core::controls::time_control::ControlSetPoint;
 use crate::core::material_properties::AIR;
 use crate::core::simulation_time::{SimulationTimeIterator, Timestep};
 use crate::core::space_heat_demand::building_element::BuildingElement;
-use crate::core::space_heat_demand::thermal_bridge::{
-    heat_transfer_coefficient_for_thermal_bridge, ThermalBridging,
-};
+use crate::core::space_heat_demand::thermal_bridge::ThermalBridging;
 use crate::core::space_heat_demand::ventilation::InfiltrationVentilation;
 use crate::core::units::{kelvin_to_celsius, SECONDS_PER_HOUR, WATTS_PER_KILOWATT};
 use crate::corpus::TempInternalAirFn;
@@ -120,7 +118,7 @@ impl Zone {
             ThermalBridging::Number(heat_coeff) => heat_coeff,
             ThermalBridging::Bridges(ref bridges) => bridges
                 .values()
-                .map(heat_transfer_coefficient_for_thermal_bridge)
+                .map(|bridge| bridge.heat_trans_coeff())
                 .sum::<f64>(),
         };
 
