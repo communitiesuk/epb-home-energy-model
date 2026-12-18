@@ -2021,7 +2021,6 @@ mod tests {
     use serde_json::{json, Value};
 
     const EIGHT_DECIMAL_PLACES: f64 = 1e-7;
-    const FOUR_DECIMAL_PLACES: f64 = 1e-3;
 
     #[fixture]
     fn simulation_time() -> SimulationTime {

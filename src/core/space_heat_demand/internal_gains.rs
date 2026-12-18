@@ -1059,7 +1059,7 @@ mod tests {
             EnergySupply, EnergySupplyBuilder, EnergySupplyConnection,
         };
         use crate::core::simulation_time::{SimulationTime, SimulationTimeIterator};
-        use crate::core::space_heat_demand::internal_gains::{ApplianceGains, EventApplianceGains};
+        use crate::core::space_heat_demand::internal_gains::EventApplianceGains;
         use crate::input::{
             ApplianceGainsDetails, ApplianceGainsEvent, FuelType, SmartApplianceBattery,
         };
@@ -1090,20 +1090,6 @@ mod tests {
 
         fn energy_supply_connection() -> EnergySupplyConnection {
             EnergySupply::connection(energy_supply(), "lighting").unwrap()
-        }
-
-        fn total_energy_supply() -> Vec<f64> {
-            vec![100.; 12]
-        }
-
-        fn appliance_gains() -> ApplianceGains {
-            ApplianceGains {
-                total_energy_supply: total_energy_supply(),
-                energy_supply_connection: energy_supply_connection(),
-                gains_fraction: 0.5,
-                start_day: 0,
-                time_series_step: 1.0,
-            }
         }
 
         #[fixture]

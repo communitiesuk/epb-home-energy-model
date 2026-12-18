@@ -37,6 +37,7 @@ pub(crate) enum Control {
     CombinationTime(Arc<CombinationTimeControl>),
     RangeTime(Arc<RangeTimeControl>),
     #[cfg(test)]
+    #[allow(dead_code)]
     Mock(MockControl),
 }
 

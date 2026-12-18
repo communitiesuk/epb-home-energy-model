@@ -105,32 +105,6 @@ impl Write for StackString {
     }
 }
 
-enum FormattedValue<'a> {
-    Borrowed(&'a str),
-    Owned(StackString),
-}
-
-impl<'a> AsRef<str> for FormattedValue<'a> {
-    fn as_ref(&self) -> &str {
-        match self {
-            FormattedValue::Borrowed(s) => s,
-            FormattedValue::Owned(b) => b.as_str(),
-        }
-    }
-}
-
-impl From<StackString> for FormattedValue<'_> {
-    fn from(s: StackString) -> Self {
-        FormattedValue::Owned(s)
-    }
-}
-
-impl<'a> From<&'a str> for FormattedValue<'a> {
-    fn from(s: &'a str) -> Self {
-        FormattedValue::Borrowed(s)
-    }
-}
-
 fn format_value<'a>(value: &'a StringOrNumber, buf: &'a mut StackString) -> &'a str {
     match value {
         StringOrNumber::Float(f) => {
@@ -202,6 +176,7 @@ pub enum RunInput<'a> {
 }
 
 impl RunInput<'_> {
+    #[allow(dead_code)]
     pub(crate) fn as_json_string(&self) -> Result<std::string::String, Box<dyn std::error::Error>> {
         match self {
             RunInput::Json(value) => Ok(serde_json::to_string(value)?),
@@ -1163,47 +1138,6 @@ fn write_output_json_file(
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-struct EnergySupplyStat {
-    generation: f64,
-    consumption: f64,
-    gen_to_consumption: f64,
-    grid_to_consumption: f64,
-    total_gross_import: f64,
-    total_gross_export: f64,
-    generation_to_grid: f64,
-    net_import: f64,
-    gen_to_storage: f64,
-    storage_to_consumption: f64,
-    storage_from_grid: f64,
-    storage_to_grid: f64,
-    gen_to_diverter: f64,
-    gen_curtailed: f64,
-    storage_eff: NumberOrDivisionByZero,
-}
-
-impl EnergySupplyStat {
-    fn display_for_key(&self, key: &EnergySupplyStatKey) -> String {
-        match key {
-            EnergySupplyStatKey::Generation => self.generation.to_string(),
-            EnergySupplyStatKey::Consumption => self.consumption.to_string(),
-            EnergySupplyStatKey::GenerationToConsumption => self.gen_to_consumption.to_string(),
-            EnergySupplyStatKey::GridToConsumption => self.grid_to_consumption.to_string(),
-            EnergySupplyStatKey::TotalGrossImport => self.total_gross_import.to_string(),
-            EnergySupplyStatKey::TotalGrossExport => self.total_gross_export.to_string(),
-            EnergySupplyStatKey::GenerationToGrid => self.generation_to_grid.to_string(),
-            EnergySupplyStatKey::NetImport => self.net_import.to_string(),
-            EnergySupplyStatKey::GenerationToStorage => self.gen_to_storage.to_string(),
-            EnergySupplyStatKey::StorageToConsumption => self.storage_to_consumption.to_string(),
-            EnergySupplyStatKey::StorageFromGrid => self.storage_from_grid.to_string(),
-            EnergySupplyStatKey::GenerationToDiverter => self.gen_to_diverter.to_string(),
-            EnergySupplyStatKey::StorageEfficiency => self.storage_eff.to_string(),
-            EnergySupplyStatKey::GenerationCurtailed => self.gen_curtailed.to_string(),
-            EnergySupplyStatKey::StorageToGrid => self.storage_to_grid.to_string(),
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(test, derive(EnumCountMacro, EnumIter))]
 enum EnergySupplyStatKey {
@@ -1644,16 +1578,6 @@ pub enum StringOrNumber {
     Integer(usize),
 }
 
-impl StringOrNumber {
-    pub(crate) fn as_bytes(&self) -> Cow<'_, [u8]> {
-        match self {
-            StringOrNumber::String(s) => Cow::Borrowed(s.as_bytes()),
-            StringOrNumber::Float(f) => Cow::Owned(f.to_string().into_bytes()),
-            StringOrNumber::Integer(i) => Cow::Owned(i.to_string().into_bytes()),
-        }
-    }
-}
-
 impl From<NumberOrDivisionByZero> for StringOrNumber {
     fn from(value: NumberOrDivisionByZero) -> Self {
         match value {
@@ -1831,12 +1755,6 @@ fn format_serde_valid_errors(errors: &Errors, prefix: &str, out: &mut Vec<String
             }
         }
     }
-}
-
-fn errors_to_human_string(errors: &Errors) -> String {
-    let mut lines = Vec::new();
-    format_serde_valid_errors(errors, "", &mut lines);
-    lines.join("\n")
 }
 
 #[validator(path = "./schemas/core-input.schema.json")]

@@ -842,10 +842,6 @@ impl HeatBatteryDryCoreService {
     }
 }
 
-trait HeatBatteryDryCoreServiceBehaviour {
-    fn is_on(&self, simtime: Timestep) -> bool;
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct HeatBatteryDryCoreServiceWaterRegular {
     core_service: HeatBatteryDryCoreService,

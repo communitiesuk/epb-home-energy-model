@@ -29,10 +29,6 @@ impl Bath {
         &self.cold_water_source
     }
 
-    pub(crate) fn get_flowrate(&self) -> f64 {
-        self.flowrate
-    }
-
     /// Calculate volume of hot water required
     /// (and volume of warm water draining to WWHRS, if applicable)
     pub(crate) fn hot_water_demand<'a>(

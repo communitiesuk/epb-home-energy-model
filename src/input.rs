@@ -8070,6 +8070,7 @@ mod tests {
     mod metadata {
         use super::*;
 
+        #[test]
         fn test_validate_hem_core_version() {
             let metadata = InputMetadata {
                 hem_core_version: "0.0".into(),
@@ -11160,6 +11161,7 @@ mod tests {
             assert_eq!(wwhrs.system_c_utilisation_factor, Some(0.88));
         }
 
+        #[test]
         fn test_no_efficiencies_raises_error() {
             let wwhrs = WasteWaterHeatRecoveryDetails {
                 _type: MustBe!("WWHRS_Instantaneous"),
@@ -12021,6 +12023,7 @@ mod tests {
             assert!(!invalid_example.are_all_fields_set());
         }
 
+        #[test]
         fn test_are_all_fields_set_invalid_lengths1() {
             let valid_example = ExternalConditionsInput {
                 air_temperatures: Some(vec![0.; 8760]),

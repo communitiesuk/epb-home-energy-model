@@ -40,20 +40,6 @@ pub(crate) fn control_max_diverter_from_control(control: Control) -> Option<Cont
     control.into()
 }
 
-// BS EN 15316-5:2017 Appendix B default input data
-// Model Information
-// Product Description Data
-// factors for energy recovery Table B.3
-// part of the auxiliary energy transmitted to the medium
-const STORAGE_TANK_F_RVD_AUX: f64 = 0.25;
-
-// part of the thermal losses transmitted to the room. Note same approach in BufferTank if this is
-// modified in future
-const STORAGE_TANK_F_STO_M: f64 = 0.75;
-
-// ambient temperature - degrees
-const STORAGE_TANK_TEMP_AMB: f64 = 16.;
-
 // TODO (from Python) - link to zone temp at timestep possibly and location of tank (in or out of heated space)
 pub(crate) const DEFAULT_AMBIENT_TEMPERATURE: f64 = 16.;
 
@@ -70,6 +56,7 @@ const THERMAL_CONSTANTS_F_RVD_AUX: f64 = 0.25;
 pub const THERMAL_CONSTANTS_F_STO_M: f64 = 0.75;
 
 // Standby losses adaptation factor
+#[allow(dead_code)]
 const THERMAL_CONSTANTS_F_STO_BAC_ACC: f64 = 1.;
 
 // utility method to check if an array is sorted
@@ -3957,16 +3944,6 @@ impl SolarThermalSystem {
 
         self.energy_supplied.load(Ordering::SeqCst)
     }
-
-    #[cfg(test)]
-    fn test_energy_potential(&self) -> f64 {
-        self.heat_output_collector_loop.load(Ordering::SeqCst)
-    }
-
-    #[cfg(test)]
-    fn test_energy_supplied(&self) -> f64 {
-        self.energy_supplied.load(Ordering::SeqCst)
-    }
 }
 
 #[cfg(test)]
@@ -7362,7 +7339,6 @@ mod tests {
         ]
     }
 
-    const TWO_DECIMAL_PLACES: f64 = 1e-3;
     const FIVE_DECIMAL_PLACES: f64 = 1e-6;
 
     #[rstest]

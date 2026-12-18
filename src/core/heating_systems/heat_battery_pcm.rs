@@ -629,12 +629,6 @@ fn timestep_record_for_service<'a>(
         .expect("each timestep must contain a record for every registered service")
 }
 
-#[derive(Clone, Debug)]
-struct PipeEnergy {
-    energy: f64,
-    temperature: f64,
-}
-
 #[derive(Debug)]
 pub struct HeatBatteryPcm {
     hb_time_step: f64,

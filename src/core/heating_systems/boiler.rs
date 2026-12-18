@@ -1513,16 +1513,6 @@ impl Boiler {
         })
     }
 
-    fn sum_space_heating_service_results_energy_output_required(&self) -> f64 {
-        self.service_results
-            .read()
-            .iter()
-            .filter_map(|x| {
-                (x.service_type == ServiceType::Space).then_some(x.energy_output_required)
-            })
-            .sum_with_accumulator::<Sum2<_>>()
-    }
-
     fn sum_space_heating_service_results_energy_output_provided(&self) -> f64 {
         self.service_results
             .read()

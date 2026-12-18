@@ -180,9 +180,6 @@ fn demand_unmet_incremental(demand_unmet: &[f64]) -> Vec<f64> {
     demand_unmet_incremental
 }
 
-// used for calculations re internal gains from pipework
-const FRAC_DHW_ENERGY_INTERNAL_GAINS: f64 = 0.25;
-
 fn control_from_input(
     control_input: &ControlInput,
     external_conditions: Arc<ExternalConditions>,
@@ -4491,13 +4488,6 @@ struct SpaceHeatingCalculation {
     heat_balance_map: IndexMap<ArcStr, Option<HeatBalance>>,
 }
 
-fn get_cold_water_source_ref_for_type(
-    source_type: &str,
-    cold_water_sources: &ColdWaterSources,
-) -> Option<Arc<ColdWaterSource>> {
-    cold_water_sources.get(source_type).cloned()
-}
-
 pub(crate) type EventSchedule = Vec<Option<Vec<TypedScheduleEvent>>>;
 
 fn event_schedules_from_input(
@@ -7048,20 +7038,6 @@ fn resolve_cold_water_source(
     Ok(cold_water_source)
 }
 
-fn cold_water_source_for_type(
-    cold_water_source_type: &str,
-    cold_water_sources: &ColdWaterSources,
-) -> anyhow::Result<WaterSupply> {
-    Ok(WaterSupply::ColdWaterSource(
-        cold_water_sources
-            .get(cold_water_source_type)
-            .ok_or_else(|| {
-                BuildError::BadColdWaterSourceReference(cold_water_source_type.to_string())
-            })?
-            .clone(),
-    ))
-}
-
 fn space_heat_systems_from_input(
     input: &SpaceHeatSystemInput,
     controls: &Controls,
@@ -7552,7 +7528,6 @@ fn on_site_generation_from_input(
                             *base_height,
                             *height,
                             *width,
-                            simulation_time_iterator.step_in_hours(),
                             shading.to_vec(),
                         )],
                         *inverter_peak_power_dc,
@@ -7581,7 +7556,6 @@ fn on_site_generation_from_input(
                                     panel.base_height,
                                     panel.height,
                                     panel.width,
-                                    simulation_time_iterator.step_in_hours(),
                                     panel.shading.to_vec(),
                                 )
                             })

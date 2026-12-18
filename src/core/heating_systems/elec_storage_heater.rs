@@ -12,14 +12,8 @@ use crate::{
 use anyhow::bail;
 use approx::relative_eq;
 use educe::Educe;
-use nalgebra::{Vector1, Vector3};
 use parking_lot::RwLock;
 use std::sync::Arc;
-
-type State = Vector1<f64>;
-type Time = f64;
-
-type EnergyOutputState = Vector3<f64>;
 
 #[derive(Educe)]
 #[educe(Debug)]
@@ -61,23 +55,6 @@ pub(crate) struct StorageHeaterDetailedResult {
     state_of_charge: f64,
     final_soc: f64,
     time_used_max: f64,
-}
-
-impl StorageHeaterDetailedResult {
-    pub(crate) fn as_string_values(&self) -> Vec<String> {
-        vec![
-            self.timestep_idx.to_string(),
-            self.n_units.to_string(),
-            self.energy_demand.to_string(),
-            self.energy_delivered.to_string(),
-            self.energy_instant.to_string(),
-            self.energy_charged.to_string(),
-            self.energy_for_fan.to_string(),
-            self.state_of_charge.to_string(),
-            self.final_soc.to_string(),
-            self.time_used_max.to_string(),
-        ]
-    }
 }
 
 impl From<StorageHeaterDetailedResult> for Vec<f64> {

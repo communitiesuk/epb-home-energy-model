@@ -162,7 +162,7 @@ pub struct ExternalConditions {
     pub(crate) start_day: u32,
     time_series_step: f64,
     shading_segments: Option<Vec<ShadingSegment>>,
-    solar_declinations: Vec<f64>,
+    _solar_declinations: Vec<f64>,
     solar_hour_angles: Vec<f64>,
     solar_altitudes: Vec<f64>,
     solar_zenith_angles: Vec<f64>,
@@ -395,7 +395,7 @@ impl ExternalConditions {
             start_day,
             time_series_step,
             shading_segments,
-            solar_declinations,
+            _solar_declinations: solar_declinations,
             solar_hour_angles,
             solar_altitudes,
             solar_zenith_angles,
@@ -2115,19 +2115,6 @@ where
             result.push(self.pools[pool_idx][item_idx]);
         }
         Some(result)
-    }
-}
-
-fn main() {
-    let pool_a = [1, 2];
-    let pool_b = [10, 20];
-    let datasets: &[&[i32]] = &[&pool_a, &pool_b];
-
-    // Specify the layout parameters: type is i32, max stack budget is 4 dimensions
-    let product = CopyCartesianProduct::<i32, 4>::new(datasets);
-
-    for combination in product {
-        println!("{:?}", combination);
     }
 }
 

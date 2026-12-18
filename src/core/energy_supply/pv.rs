@@ -41,7 +41,6 @@ pub(crate) struct PhotovoltaicPanel {
     base_height: f64,
     width: f64,
     projected_height: f64,
-    simulation_timestep: f64,
     shading: Vec<WindowShading>,
 }
 
@@ -78,7 +77,6 @@ impl PhotovoltaicPanel {
         base_height: f64,
         height: f64,
         width: f64,
-        simulation_timestep: f64,
         shading: Vec<WindowShading>,
     ) -> Self {
         Self {
@@ -98,7 +96,6 @@ impl PhotovoltaicPanel {
             base_height,
             projected_height: projected_height(pitch, height),
             width,
-            simulation_timestep,
             shading,
         }
     }
@@ -526,7 +523,6 @@ mod tests {
             10.,
             2.,
             3.,
-            simulation_time.step,
             vec![],
         )];
         let energy_supply = energy_supply(simulation_time);
@@ -551,7 +547,6 @@ mod tests {
             10.,
             2.,
             3.,
-            simulation_time.step,
             vec![
                 WindowShading::Overhang(WindowShadingObject {
                     depth: 0.5,
@@ -644,7 +639,6 @@ mod tests {
                 10.,
                 2.,
                 3.,
-                simulation_time.step,
                 vec![],
             ),
             PhotovoltaicPanel::new(
@@ -655,7 +649,6 @@ mod tests {
                 12.,
                 2.,
                 3.,
-                simulation_time.step,
                 vec![],
             ),
         ];
@@ -807,7 +800,6 @@ mod tests {
             10.,
             2.,
             3.,
-            simulation_time.step,
             vec![],
         );
         let pv_system = PhotovoltaicSystem::new(external_conditions, vec![panel], pv_inverter);
@@ -854,7 +846,6 @@ mod tests {
                     10.,
                     2.,
                     3.,
-                    simulation_time.step,
                     vec![WindowShading::Overhang(WindowShadingObject {
                         depth: 1.5,
                         distance: 0.5,
@@ -868,7 +859,6 @@ mod tests {
                     10.,
                     2.,
                     3.,
-                    simulation_time.step,
                     vec![],
                 ),
             ],
