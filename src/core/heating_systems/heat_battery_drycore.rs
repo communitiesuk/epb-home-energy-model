@@ -1584,7 +1584,7 @@ impl HeatBatteryDryCore {
             self.energy_supply_connection.demand_energy(
                 self.n_units() as f64 * (energy_charged + energy_instant + energy_for_fan),
                 simtime.index,
-            )?;
+            );
 
             let current_hb_power = if time_running_current_service > 0. {
                 energy_delivered_hb * SECONDS_PER_HOUR as f64 / time_running_current_service
@@ -1745,7 +1745,7 @@ impl HeatBatteryDryCore {
             * self.power_circ_pump;
         energy_aux += self.power_standby * time_remaining;
         self.energy_supply_connection
-            .demand_energy(energy_aux, simtime.index)?;
+            .demand_energy(energy_aux, simtime.index);
 
         let (energy_charged, final_losses) = if time_remaining > 0. {
             let (_, _, energy_charged, final_soc, final_losses) = self
@@ -1753,7 +1753,7 @@ impl HeatBatteryDryCore {
                 .read()
                 .energy_output_with_losses(OutputMode::Min, time_remaining.into(), None, simtime)?;
             self.energy_supply_connection
-                .demand_energy(energy_charged * self.n_units() as f64, simtime.index)?;
+                .demand_energy(energy_charged * self.n_units() as f64, simtime.index);
             self.set_state_of_charge(final_soc);
             (energy_charged, final_losses)
         } else {

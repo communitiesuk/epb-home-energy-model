@@ -592,7 +592,7 @@ impl DomesticHotWaterDemand {
                 if hw_demand_i.is_none() {
                     if let Some(unmet_demand) = energy_supply_conn_unmet_demand {
                         // TODO check simtime.index is correct to pass here
-                        unmet_demand.demand_energy(hw_energy_demand_i, simtime.index)?;
+                        unmet_demand.demand_energy(hw_energy_demand_i, simtime.index);
                     }
                 }
 

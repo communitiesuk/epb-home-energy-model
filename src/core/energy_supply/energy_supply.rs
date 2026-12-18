@@ -56,11 +56,7 @@ impl EnergySupplyConnection {
     }
 
     /// Forwards the amount of energy demanded (in kWh) to the relevant EnergySupply object
-    pub(crate) fn demand_energy(
-        &self,
-        amount_demanded: f64,
-        timestep_idx: usize,
-    ) -> Result<(), anyhow::Error> {
+    pub(crate) fn demand_energy(&self, amount_demanded: f64, timestep_idx: usize) {
         self.energy_supply.read().demand_energy(
             self.end_user_name.as_str(),
             amount_demanded,
@@ -68,11 +64,7 @@ impl EnergySupplyConnection {
         )
     }
 
-    pub(crate) fn supply_energy(
-        &self,
-        amount_produced: f64,
-        timestep_idx: usize,
-    ) -> Result<(), anyhow::Error> {
+    pub(crate) fn supply_energy(&self, amount_produced: f64, timestep_idx: usize) {
         self.energy_supply.read().supply_energy(
             self.end_user_name.as_str(),
             amount_produced,
@@ -432,32 +424,21 @@ impl EnergySupply {
             .insert(end_user_name, init_demand_list(self.simulation_timesteps));
     }
 
-    pub fn demand_energy(
-        &self,
-        end_user_name: &str,
-        amount_demanded: f64,
-        timestep_index: usize,
-    ) -> Result<(), anyhow::Error> {
-        if !self.demand_by_end_user.contains_key(end_user_name) {
-            bail!("Error: End user name not already registered by calling connection function.",);
+    pub fn demand_energy(&self, end_user_name: &str, amount_demanded: f64, timestep_index: usize) {
+        if let Some(demand_by_end_user) = self.demand_by_end_user.get(end_user_name) {
+            self.demand_total[timestep_index].fetch_add(amount_demanded, Ordering::SeqCst);
+            demand_by_end_user[timestep_index].fetch_add(amount_demanded, Ordering::SeqCst);
+        } else {
+            // this would be a logical error, rather than caused by runtime input
+            panic!("Error: End user name not already registered by calling connection function.");
         }
-        self.demand_total[timestep_index].fetch_add(amount_demanded, Ordering::SeqCst);
-        self.demand_by_end_user.get(end_user_name).unwrap()[timestep_index]
-            .fetch_add(amount_demanded, Ordering::SeqCst);
-
-        Ok(())
     }
 
     /// Record energy produced (in kWh) for the end user specified.
     ///
     /// Note: this is energy generated so it is subtracted from demand.
     /// Treat as negative
-    pub fn supply_energy(
-        &self,
-        end_user_name: &str,
-        amount_produced: f64,
-        timestep_index: usize,
-    ) -> Result<(), anyhow::Error> {
+    pub fn supply_energy(&self, end_user_name: &str, amount_produced: f64, timestep_index: usize) {
         self.demand_energy(end_user_name, -amount_produced, timestep_index)
     }
 
@@ -2060,7 +2041,7 @@ mod tests {
                 end_user_name: "PV".into(),
             };
             // Offer 0.5 kWh of generation surplus, below the 2 kWh whole-house limit
-            conn.supply_energy(0.5, simtime.current_index()).unwrap();
+            conn.supply_energy(0.5, simtime.current_index());
             shared_supply
                 .read()
                 .calc_energy_import_export_betafactor(simtime.current_iteration())
@@ -2685,9 +2666,7 @@ mod tests {
     fn test_demand_energy(energy_supply: EnergySupply, simulation_time: SimulationTime) {
         let amount_demanded = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0];
         for (t_idx, _) in simulation_time.iter().enumerate() {
-            energy_supply
-                .demand_energy("shower", amount_demanded[t_idx], t_idx)
-                .unwrap();
+            energy_supply.demand_energy("shower", amount_demanded[t_idx], t_idx);
             assert_eq!(
                 energy_supply.demand_total[t_idx].load(Ordering::SeqCst),
                 amount_demanded[t_idx]
@@ -2696,19 +2675,21 @@ mod tests {
                 energy_supply.demand_by_end_user["shower"][t_idx].load(Ordering::SeqCst),
                 amount_demanded[t_idx]
             );
-            assert!(energy_supply
-                .demand_energy("others", amount_demanded[t_idx], t_idx)
-                .is_err());
+            // "others" case pushed into next test as this is expected to panic
         }
+    }
+
+    #[rstest]
+    #[should_panic]
+    fn test_demand_energy_with_unregistered_end_user(energy_supply: EnergySupply) {
+        energy_supply.demand_energy("others", 10.0, 0);
     }
 
     #[rstest]
     fn test_supply_energy(energy_supply: EnergySupply, simulation_time: SimulationTime) {
         let amount_produced = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0];
         for (t_idx, _) in simulation_time.iter().enumerate() {
-            energy_supply
-                .supply_energy("shower", amount_produced[t_idx], t_idx)
-                .unwrap();
+            energy_supply.supply_energy("shower", amount_produced[t_idx], t_idx);
             assert_eq!(
                 energy_supply.demand_total[t_idx].load(Ordering::SeqCst),
                 [-10.0, -20.0, -30.0, -40.0, -50.0, -60.0, -70.0, -80.0][t_idx]
@@ -2726,12 +2707,12 @@ mod tests {
     #[rstest]
     fn test_results_total(energy_supply: EnergySupply, simulation_time: SimulationTime) {
         for simtime in simulation_time.iter() {
-            let _ = energy_supply.demand_energy(
+            energy_supply.demand_energy(
                 "shower",
                 (simtime.index as f64 + 1.0) * 50.0,
                 simtime.index,
             );
-            let _ = energy_supply.demand_energy("bath", simtime.index as f64 * 20.0, simtime.index);
+            energy_supply.demand_energy("bath", simtime.index as f64 * 20.0, simtime.index);
             assert_eq!(
                 energy_supply.results_total()[simtime.index],
                 EXPECTED_TOTAL_DEMANDS[simtime.index],
@@ -2757,9 +2738,8 @@ mod tests {
     ) {
         let (energy_connection_1, energy_connection_2, energy_supply) = energy_supply_connections;
         for simtime in simulation_time.iter() {
-            let _ = energy_connection_1
-                .demand_energy((simtime.index as f64 + 1.0) * 50.0, simtime.index);
-            let _ = energy_connection_2.demand_energy(simtime.index as f64 * 20.0, simtime.index);
+            energy_connection_1.demand_energy((simtime.index as f64 + 1.0) * 50.0, simtime.index);
+            energy_connection_2.demand_energy(simtime.index as f64 * 20.0, simtime.index);
             assert_eq!(
                 energy_supply.read().results_by_end_user()["shower"][simtime.index],
                 EXPECTED_TOTAL_DEMANDS_BY_END_USER[0][simtime.index]
@@ -2878,15 +2858,9 @@ mod tests {
         let (energy_connection_1, energy_connection_2, energy_supply) = energy_supply_connections;
         let energy_connection_3 = EnergySupply::connection(energy_supply.clone(), "PV").unwrap();
         for (t_idx, t_it) in simulation_time.iter().enumerate() {
-            energy_connection_1
-                .demand_energy((t_idx as f64 + 1.) * 50., t_idx)
-                .unwrap();
-            energy_connection_2
-                .demand_energy(t_idx as f64 * 20., t_idx)
-                .unwrap();
-            energy_connection_3
-                .supply_energy(t_idx as f64 * t_idx as f64 * 80., t_idx)
-                .unwrap();
+            energy_connection_1.demand_energy((t_idx as f64 + 1.) * 50., t_idx);
+            energy_connection_2.demand_energy(t_idx as f64 * 20., t_idx);
+            energy_connection_3.supply_energy(t_idx as f64 * t_idx as f64 * 80., t_idx);
 
             let energy_supply = energy_supply.read();
             energy_supply
@@ -3212,12 +3186,8 @@ mod tests {
 
         for (t_idx, t_it) in simulation_time.iter().enumerate() {
             let energy_supply = energy_supply.read();
-            energy_supply
-                .demand_energy("shower", amount_demanded[t_idx], t_idx)
-                .unwrap();
-            energy_supply
-                .supply_energy("bath", amount_produced[t_idx], t_idx)
-                .unwrap();
+            energy_supply.demand_energy("shower", amount_demanded[t_idx], t_idx);
+            energy_supply.supply_energy("bath", amount_produced[t_idx], t_idx);
             energy_supply
                 .calc_energy_import_export_betafactor(t_it)
                 .unwrap();
@@ -3373,12 +3343,8 @@ mod tests {
         for (t_idx, simtime) in simulation_time.iter().enumerate() {
             let energy_supply = energy_supply.read();
 
-            energy_supply
-                .demand_energy("shower", amount_demanded[t_idx], t_idx)
-                .unwrap();
-            energy_supply
-                .supply_energy("bath", amount_produced[t_idx], t_idx)
-                .unwrap();
+            energy_supply.demand_energy("shower", amount_demanded[t_idx], t_idx);
+            energy_supply.supply_energy("bath", amount_produced[t_idx], t_idx);
             energy_supply
                 .calc_energy_import_export_betafactor(simtime)
                 .unwrap();
@@ -3536,12 +3502,8 @@ mod tests {
         for (t_idx, simtime) in simulation_time.iter().enumerate() {
             let energy_supply = energy_supply.read();
 
-            energy_supply
-                .demand_energy("shower", amount_demanded[t_idx], t_idx)
-                .unwrap();
-            energy_supply
-                .supply_energy("bath", amount_produced[t_idx], t_idx)
-                .unwrap();
+            energy_supply.demand_energy("shower", amount_demanded[t_idx], t_idx);
+            energy_supply.supply_energy("bath", amount_produced[t_idx], t_idx);
             energy_supply
                 .calc_energy_import_export_betafactor(simtime)
                 .unwrap();
@@ -3694,12 +3656,8 @@ mod tests {
         let energy_supply = Arc::new(RwLock::new(builder.build().unwrap()));
 
         let shower_connection = EnergySupply::connection(energy_supply.clone(), "shower").unwrap();
-        shower_connection
-            .demand_energy(100., simtime.iter().current_index())
-            .unwrap();
-        shower_connection
-            .supply_energy(120., simtime.iter().current_index())
-            .unwrap();
+        shower_connection.demand_energy(100., simtime.iter().current_index());
+        shower_connection.supply_energy(120., simtime.iter().current_index());
 
         energy_supply
             .read()
@@ -3910,12 +3868,8 @@ mod tests {
         let energy_connection_2 = EnergySupply::connection(shared_supply.clone(), "bath").unwrap();
         for t_it in simulation_time.iter() {
             let t_idx = t_it.index;
-            energy_connection_1
-                .demand_energy(((t_idx + 1) * 50) as f64, t_idx)
-                .unwrap();
-            energy_connection_2
-                .demand_energy((t_idx * 20) as f64, t_idx)
-                .unwrap();
+            energy_connection_1.demand_energy(((t_idx + 1) * 50) as f64, t_idx);
+            energy_connection_2.demand_energy((t_idx * 20) as f64, t_idx);
             assert_eq!(
                 shared_supply.read().get_energy_export()[t_idx],
                 0.,
@@ -3971,7 +3925,7 @@ mod tests {
             let conn = EnergySupply::connection(shared_supply.clone(), "PV").unwrap();
 
             for (t_idx, t_it) in simtime.iter().enumerate() {
-                conn.supply_energy(profile[t_idx], t_idx).unwrap();
+                conn.supply_energy(profile[t_idx], t_idx);
                 shared_supply
                     .read()
                     .calc_energy_import_export_betafactor(t_it)

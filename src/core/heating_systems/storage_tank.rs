@@ -2668,7 +2668,7 @@ impl SmartHotWaterTank {
 
         // Record pump energy consumption
         self.energy_supply_connection_pump
-            .demand_energy(pump_energy_kwh, simtime.index)?;
+            .demand_energy(pump_energy_kwh, simtime.index);
 
         Ok(TemperatureCalculation {
             temp_s8_n,
@@ -3421,7 +3421,7 @@ impl ImmersionHeater {
         }
 
         self.energy_supply_connection
-            .demand_energy(energy_supplied, simtime.index)?;
+            .demand_energy(energy_supplied, simtime.index);
 
         Ok(energy_supplied)
     }
@@ -3933,13 +3933,10 @@ impl SolarThermalSystem {
         };
 
         self.energy_supply_connection
-            .demand_energy(auxiliary_energy_consumption, timestep_idx)
-            .unwrap();
+            .demand_energy(auxiliary_energy_consumption, timestep_idx);
 
         if let Some(supply) = &self.energy_supply_from_environment_conn {
-            supply
-                .demand_energy(self.energy_supplied.load(Ordering::SeqCst), timestep_idx)
-                .unwrap();
+            supply.demand_energy(self.energy_supplied.load(Ordering::SeqCst), timestep_idx);
         }
 
         self.energy_supplied.load(Ordering::SeqCst)

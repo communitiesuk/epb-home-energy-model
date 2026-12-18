@@ -3883,7 +3883,7 @@ impl HeatPump {
 
                 // Feed/return results to other modules
                 self.energy_supply_connections[&service_data.service_name]
-                    .demand_energy(energy_input_total, t_idx)?;
+                    .demand_energy(energy_input_total, t_idx);
             }
         }
 
@@ -3935,7 +3935,7 @@ impl HeatPump {
 
         let energy_aux = energy_standby + energy_crankcase_heater_mode + energy_off_mode;
         self.energy_supply_connection_aux
-            .demand_energy(energy_aux, timestep_idx)?;
+            .demand_energy(energy_aux, timestep_idx);
 
         Ok((
             energy_standby,
@@ -3962,7 +3962,7 @@ impl HeatPump {
                 let energy_extracted_hp = max_of_2(0., energy_delivered_hp - energy_input_hp);
 
                 self.energy_supply_heat_source_connections[service_name.as_str()]
-                    .demand_energy(energy_extracted_hp, timestep_idx)?;
+                    .demand_energy(energy_extracted_hp, timestep_idx);
             }
         }
         Ok(())
@@ -4830,8 +4830,7 @@ impl HeatPumpHotWaterOnly {
 
         let energy_required = energy_supplied / self.calc_efficiency();
         self.energy_supply_connection
-            .demand_energy(energy_required, simtime.index)
-            .unwrap();
+            .demand_energy(energy_required, simtime.index);
 
         energy_supplied
     }

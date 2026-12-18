@@ -2986,7 +2986,7 @@ impl HeatBatteryPcm {
         energy_aux += self.power_standby * time_remaining_current_timestep;
 
         self.energy_supply_connection
-            .demand_energy(energy_aux, timestep_idx)?;
+            .demand_energy(energy_aux, timestep_idx);
 
         Ok(energy_aux)
     }
@@ -3026,7 +3026,7 @@ impl HeatBatteryPcm {
         self.energy_supply_connection.demand_energy(
             self.energy_charged_electric.load(Ordering::SeqCst) * self.n_units as f64,
             simtime.index,
-        )?;
+        );
 
         // Calculate SOC at end of timestep (after charging and losses)
         let soc_end_of_timestep =

@@ -77,8 +77,7 @@ impl PointOfUse {
         let fuel_demand = energy_demand * (1. / self.efficiency);
 
         self.energy_supply_connection
-            .demand_energy(fuel_demand, timestep.index)
-            .unwrap();
+            .demand_energy(fuel_demand, timestep.index);
 
         fuel_demand
     }

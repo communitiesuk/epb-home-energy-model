@@ -42,7 +42,9 @@ impl Gains {
     ) -> anyhow::Result<f64> {
         match self {
             Gains::Internal(internal) => Ok(internal.total_internal_gain_in_w(zone_area, simtime)),
-            Gains::Appliance(appliance) => appliance.total_internal_gain_in_w(zone_area, simtime),
+            Gains::Appliance(appliance) => {
+                Ok(appliance.total_internal_gain_in_w(zone_area, simtime))
+            }
             Gains::Event(event_appliance_gains) => {
                 event_appliance_gains.total_internal_gain_in_w(zone_area, simtime)
             }
@@ -118,11 +120,7 @@ impl ApplianceGains {
     }
 
     /// Return the total internal gain for the current timestep in W
-    pub fn total_internal_gain_in_w(
-        &self,
-        zone_area: f64,
-        simtime: Timestep,
-    ) -> anyhow::Result<f64> {
+    pub fn total_internal_gain_in_w(&self, zone_area: f64, simtime: Timestep) -> f64 {
         let total_energy_supplied = self.total_energy_supply
             [simtime.time_series_idx(self.start_day, self.time_series_step)];
         let total_energy_supplied_w = total_energy_supplied * zone_area;
@@ -130,9 +128,9 @@ impl ApplianceGains {
             total_energy_supplied_w / WATTS_PER_KILOWATT as f64 * simtime.step;
 
         self.energy_supply_connection
-            .demand_energy(total_energy_supplied_kwh, simtime.index)?;
+            .demand_energy(total_energy_supplied_kwh, simtime.index);
 
-        Ok(total_energy_supplied_w * self.gains_fraction)
+        total_energy_supplied_w * self.gains_fraction
     }
 }
 
@@ -446,7 +444,7 @@ impl EventApplianceGains {
             total_power_supplied_zone / WATTS_PER_KILOWATT as f64 * simtime.step;
 
         self.energy_supply_conn
-            .demand_energy(total_energy_supplied_kwh, simtime.index)?;
+            .demand_energy(total_energy_supplied_kwh, simtime.index);
 
         Ok(total_power_supplied_zone * self.gains_fraction)
     }
@@ -539,9 +537,7 @@ mod tests {
             };
             for iteration in simtime.clone() {
                 pretty_assertions::assert_eq!(
-                    appliance_gains
-                        .total_internal_gain_in_w(10.0, iteration)
-                        .unwrap(),
+                    appliance_gains.total_internal_gain_in_w(10.0, iteration),
                     total_internal_gains[iteration.index]
                 );
                 pretty_assertions::assert_eq!(

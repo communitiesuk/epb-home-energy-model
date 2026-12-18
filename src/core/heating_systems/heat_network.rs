@@ -430,7 +430,7 @@ impl HeatNetwork {
 
         if update_heat_source_state {
             self.energy_supply_connections[service_name]
-                .demand_energy(energy_output_provided, timestep_idx)?;
+                .demand_energy(energy_output_provided, timestep_idx);
         }
 
         let time_available = self.time_available(time_start, self.simulation_timestep);
@@ -456,9 +456,9 @@ impl HeatNetwork {
     pub fn timestep_end(&mut self, timestep_idx: usize) -> anyhow::Result<()> {
         // Energy required to overcome losses
         self.energy_supply_connection_aux
-            .demand_energy(self.hiu_loss(), timestep_idx)?;
+            .demand_energy(self.hiu_loss(), timestep_idx);
         self.energy_supply_connection_building_level_distribution_losses
-            .demand_energy(self.building_level_loss(), timestep_idx)?;
+            .demand_energy(self.building_level_loss(), timestep_idx);
 
         let timestep = self.simulation_timestep;
         let time_remaining_current_timestep = timestep - self.total_time_running_current_timestep;
@@ -494,7 +494,7 @@ impl HeatNetwork {
         let mut energy_aux = self.pump_running_time_current_timestep * self.power_circ_pump;
         energy_aux += timestep * self.power_aux;
         self.energy_supply_connection_aux
-            .demand_energy(energy_aux, timestep_idx)?;
+            .demand_energy(energy_aux, timestep_idx);
 
         Ok(())
     }

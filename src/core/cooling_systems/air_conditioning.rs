@@ -76,8 +76,7 @@ impl SpaceCoolSystem for AirConditioning {
         };
 
         self.energy_supply_connection
-            .demand_energy(-cooling_supplied / self.efficiency, timestep.index)
-            .unwrap();
+            .demand_energy(-cooling_supplied / self.efficiency, timestep.index);
 
         cooling_supplied
     }

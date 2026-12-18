@@ -301,17 +301,14 @@ impl DirectElectricBoiler {
                 .energy_supply_connections
                 .get(service_name)
                 .ok_or_else(|| anyhow::anyhow!("Expected direct electric boiler energy_supply_connection with service name {service_name}"))?
-                .demand_energy(demand, timestep_idx)?;
+                .demand_energy(demand, timestep_idx);
         }
+
         Ok(())
     }
 
     /// Calculation of boiler electrical consumption
-    fn calc_auxiliary_energy(
-        &self,
-        timestep_idx: usize,
-        time_remaining_current_timestep: f64,
-    ) -> anyhow::Result<()> {
+    fn calc_auxiliary_energy(&self, timestep_idx: usize, time_remaining_current_timestep: f64) {
         // Energy used by circulation pump
         let mut energy_aux = self.total_time_running_current_timestep * self.power_circ_pump;
 
@@ -327,7 +324,7 @@ impl DirectElectricBoiler {
 
         let time_remaining_current_step = simtime.step - self.total_time_running_current_timestep;
 
-        self.calc_auxiliary_energy(simtime.index, time_remaining_current_step)?;
+        self.calc_auxiliary_energy(simtime.index, time_remaining_current_step);
 
         // Variables below need to be reset at the end of each timestep
         self.total_time_running_current_timestep = Default::default();
@@ -753,17 +750,8 @@ mod tests {
         assert_eq!(result_b.1, None);
     }
 
-    // not porting test_fuel_demand, test_fuel_demand_with_no_return_feed or test_calc_auxiliary_energy_with_space_heating yet
+    // not porting test_fuel_demand, test_fuel_demand_with_no_return_feed, test_calc_auxiliary_energy or test_calc_auxiliary_energy_with_space_heating yet
     // as disproportionately difficult due to mocks in Python
-
-    #[rstest]
-    /// Check boiler electrical consumption
-    fn test_calc_auxiliary_energy(boiler: DirectElectricBoiler) {
-        // Check the function runs without throwing errors
-        assert!(boiler.calc_auxiliary_energy(1, 0.).is_ok())
-
-        // Mocks used for second assertion, won't replicate for now
-    }
 
     #[rstest]
     fn test_timestep_end(mut boiler: DirectElectricBoiler, simulation_time: SimulationTime) {

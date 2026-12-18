@@ -2057,9 +2057,9 @@ impl MechanicalVentilation {
             MechVentType::PositiveInputVentilation => (fan_energy_use_kwh, 0.0),
         };
         self.energy_supply_conn
-            .demand_energy(supply_fan_energy_use_kwh, timestep.index)?;
+            .demand_energy(supply_fan_energy_use_kwh, timestep.index);
         self.energy_supply_conn
-            .demand_energy(extract_fan_energy_use_in_kwh, timestep.index)?;
+            .demand_energy(extract_fan_energy_use_in_kwh, timestep.index);
 
         Ok(supply_fan_energy_use_kwh * f64::from(WATTS_PER_KILOWATT) / timestep.step)
     }

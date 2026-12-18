@@ -2871,7 +2871,7 @@ impl Corpus {
 
         if unmet_demand > 0.0 {
             self.energy_supply_conn_unmet_demand_zone[z_name]
-                .demand_energy(unmet_demand, timestep.index)?;
+                .demand_energy(unmet_demand, timestep.index);
         }
 
         Ok((unmet_demand_heat, unmet_demand_cool_mag))
@@ -5217,14 +5217,12 @@ impl HeatBattery {
 impl WetHeatSource {
     pub(crate) fn timestep_end(&self, simtime: Timestep) -> anyhow::Result<()> {
         match self {
-            WetHeatSource::HeatPump(heat_pump) => heat_pump.lock().timestep_end(simtime.index)?,
-            WetHeatSource::Boiler(boiler) => boiler.write().timestep_end(simtime)?,
-            WetHeatSource::DirectElectricBoiler(boiler) => boiler.write().timestep_end(simtime)?,
-            WetHeatSource::Hiu(heat_network) => heat_network.lock().timestep_end(simtime.index)?,
-            WetHeatSource::HeatBattery(heat_battery) => heat_battery.timestep_end(simtime)?,
+            WetHeatSource::HeatPump(heat_pump) => heat_pump.lock().timestep_end(simtime.index),
+            WetHeatSource::Boiler(boiler) => boiler.write().timestep_end(simtime),
+            WetHeatSource::DirectElectricBoiler(boiler) => boiler.write().timestep_end(simtime),
+            WetHeatSource::Hiu(heat_network) => heat_network.lock().timestep_end(simtime.index),
+            WetHeatSource::HeatBattery(heat_battery) => heat_battery.timestep_end(simtime),
         }
-
-        Ok(())
     }
 
     pub(crate) fn create_service_hot_water_combi(

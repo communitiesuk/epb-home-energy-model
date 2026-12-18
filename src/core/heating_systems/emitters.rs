@@ -1443,7 +1443,7 @@ impl Emitters {
                         * fraction_timestep_running;
                     if update_heat_source_state {
                         if let Some(conn) = self.energy_supply_fan_coil_conn.as_ref() {
-                            conn.demand_energy(fan_energy_kwh, simtime.index)?;
+                            conn.demand_energy(fan_energy_kwh, simtime.index);
                         }
                     }
 

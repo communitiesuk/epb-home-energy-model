@@ -1646,7 +1646,7 @@ impl Boiler {
                         .ok_or_else(|| {
                             anyhow!("keep-hot electricity supply connection is not set")
                         })?
-                        .demand_energy(combi_loss, simtime.index)?;
+                        .demand_energy(combi_loss, simtime.index);
 
                     fuel_demand_no_combi_loss
                 } else {
@@ -1659,7 +1659,7 @@ impl Boiler {
             self.energy_supply_connections
                 .get(service_name)
                 .ok_or_else(|| anyhow!("Energy supply connection '{service_name}' was not found"))?
-                .demand_energy(fuel_demand, simtime.index)?;
+                .demand_energy(fuel_demand, simtime.index);
         }
         Ok(())
     }
@@ -1670,7 +1670,7 @@ impl Boiler {
         _timestep: f64,
         time_remaining_current_timestep: f64,
         timestep_idx: usize,
-    ) -> anyhow::Result<()> {
+    ) {
         // Energy used by circulation pump (for regular hot water and space heating services)
         let mut energy_aux = self
             .pump_running_time_current_timestep
@@ -1753,7 +1753,7 @@ impl Boiler {
         }
 
         self.energy_supply_connection_aux
-            .demand_energy(energy_aux, timestep_idx)?;
+            .demand_energy(energy_aux, timestep_idx);
 
         if let Some(ref mut pilot_light) = self.pilot_light_config {
             let gas_aux = pilot_light.pilot_light_power * time_remaining_current_timestep;
@@ -1761,10 +1761,8 @@ impl Boiler {
                 gas_aux * pilot_light.pilot_light_gains_fraction;
             pilot_light
                 .energy_supply_connection_pilot_light
-                .demand_energy(gas_aux, timestep_idx)?
+                .demand_energy(gas_aux, timestep_idx)
         }
-
-        Ok(())
     }
 
     /// Return internal gains from pilot light, from previous timestep
@@ -1790,7 +1788,7 @@ impl Boiler {
             self.simulation_timestep,
             time_remaining_current_timestep,
             simtime.index,
-        )?;
+        );
 
         self.total_time_running_current_timestep = Default::default();
         self.pump_running_time_current_timestep = Default::default();
@@ -4032,47 +4030,9 @@ mod tests {
         // Python contains some further assertions & tests using mocked boiler methods, which is difficult to do in Rust
         // without littering the implementation with test-specific overrides - deciding that this isn't worth
         // the trade-off here, at least for now
-        // the Python tests are called test_fuel_demand and test_fuel_demand_with_no_return_feed, test_calc_auxiliary_energy_with_space_heating
-        #[rstest]
-        fn test_calc_auxiliary_energy(
-            simulation_time: SimulationTime,
-            boiler_data: HeatSourceWetDetails,
-            #[from(boiler_with_energy_supply)] (_, energy_supply): (
-                Boiler,
-                Arc<RwLock<EnergySupply>>,
-            ),
-            external_conditions: ExternalConditions,
-        ) {
-            let external_conditions = Arc::new(external_conditions);
-
-            let energy_supply_aux = Arc::new(RwLock::new(
-                EnergySupplyBuilder::new(
-                    FuelType::Electricity,
-                    simulation_time.iter().total_steps(),
-                )
-                .build()
-                .unwrap(),
-            ));
-
-            let mut boiler = Boiler::new(
-                boiler_data,
-                energy_supply,
-                energy_supply_aux,
-                external_conditions.clone(),
-                simulation_time.step,
-                "boiler_auxiliary",
-            )
-            .unwrap();
-
-            // Check the function runs without panicking
-            boiler.calc_auxiliary_energy(1., 0.5, 0).unwrap();
-
-            // in Python there is some use of mocking here, which does not seem worth porting due to
-            // the disproportionate difficulty in doing this vs the benefit of the assertion provided
-        }
-
-        // test_calc_auxiliary_energy_boiler_that_cannot_modulate uses mocks and is disproportionately
-        // hard to port as a test
+        // the Python tests are called test_fuel_demand and test_fuel_demand_with_no_return_feed,
+        // test_calc_auxiliary_energy, test_calc_auxiliary_energy_with_space_heating,
+        // and test_calc_auxiliary_energy_boiler_that_cannot_modulate
 
         #[rstest]
         fn test_timestep_end(

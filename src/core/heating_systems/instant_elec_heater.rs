@@ -157,7 +157,7 @@ impl InstantElecHeater {
             if let Some(thermal_mass_fields) = self.thermal_mass {
                 (thermal_mass_fields.thermal_mass, thermal_mass_fields)
             } else {
-                return self.demand_energy_no_thermal_mass(energy_demand, simtime);
+                return Ok(self.demand_energy_no_thermal_mass(energy_demand, simtime));
             };
 
         let timestep = self.simulation_timestep;
@@ -292,7 +292,7 @@ impl InstantElecHeater {
         }
 
         self.energy_supply_connection
-            .demand_energy(energy_provided_by_heat_source, simtime.index)?;
+            .demand_energy(energy_provided_by_heat_source, simtime.index);
 
         Ok(energy_released_from_emitters)
     }
@@ -303,11 +303,7 @@ impl InstantElecHeater {
     }
 
     /// Demand energy (in kWh) from the heater with no thermal mass
-    fn demand_energy_no_thermal_mass(
-        &self,
-        energy_demand: f64,
-        simtime: Timestep,
-    ) -> anyhow::Result<f64> {
+    fn demand_energy_no_thermal_mass(&self, energy_demand: f64, simtime: Timestep) -> f64 {
         let energy_supplied = if self.control.as_ref().is_none_or(|c| c.is_on(simtime)) {
             energy_demand.min(self.rated_power_in_kw * self.simulation_timestep)
         } else {
@@ -323,9 +319,9 @@ impl InstantElecHeater {
         }
 
         self.energy_supply_connection
-            .demand_energy(energy_supplied, simtime.index)?;
+            .demand_energy(energy_supplied, simtime.index);
 
-        Ok(energy_supplied)
+        energy_supplied
     }
 
     /// Calculate emitter temperature that gives required power output at given room temp

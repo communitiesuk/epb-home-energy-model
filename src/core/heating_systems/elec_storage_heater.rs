@@ -319,7 +319,7 @@ impl ElecStorageHeater {
                 + current_profile.energy_instant
                 + current_profile.energy_for_fan);
         self.energy_supply_conn
-            .demand_energy(amount_demanded, timestep.index)?;
+            .demand_energy(amount_demanded, timestep.index);
 
         // If detailed results flag is set populate with values
         if let Some(esh_detailed_results) = &self.esh_detailed_results {

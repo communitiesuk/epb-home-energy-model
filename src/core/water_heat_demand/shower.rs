@@ -258,7 +258,7 @@ impl InstantElectricShower {
         }
 
         self.energy_supply_connection
-            .demand_energy(electricity_demand, simtime.index)?;
+            .demand_energy(electricity_demand, simtime.index);
 
         // Instantaneous electric shower heats its own water, so no demand on
         // the water heating system.

@@ -108,7 +108,7 @@ impl Inverter {
     ) -> anyhow::Result<f64> {
         let energy_produced = self.calculate_energy_output(power_input);
         self.energy_supply_connection
-            .supply_energy(energy_produced, timestep_index)?;
+            .supply_energy(energy_produced, timestep_index);
         Ok(energy_produced)
     }
 }
