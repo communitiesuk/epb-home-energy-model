@@ -1,6 +1,7 @@
 version: 2
 updates:
   - package-ecosystem: "cargo"
+    target-branch: "1_0_0a9"
     directory: "/"
     schedule:
       interval: "weekly"
