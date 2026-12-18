@@ -43,11 +43,7 @@ impl EnergySupplyConnection {
     }
 
     /// Forwards the amount of energy out (in kWh) to the relevant EnergySupply object
-    pub(crate) fn _energy_out(
-        &self,
-        amount_demanded: f64,
-        timestep_idx: usize,
-    ) -> Result<(), anyhow::Error> {
+    pub(crate) fn _energy_out(&self, amount_demanded: f64, timestep_idx: usize) {
         self.energy_supply.read().energy_out(
             self.end_user_name.as_str(),
             amount_demanded,
@@ -382,19 +378,14 @@ impl EnergySupply {
     }
 
     #[allow(dead_code)]
-    fn energy_out(
-        &self,
-        end_user_name: &str,
-        amount_demanded: f64,
-        timestep_index: usize,
-    ) -> Result<(), anyhow::Error> {
+    fn energy_out(&self, end_user_name: &str, amount_demanded: f64, timestep_index: usize) {
+        #[allow(clippy::panic)]
         if !self.demand_by_end_user.contains_key(end_user_name) {
-            bail!("Error: End user name not already registered by calling connection function.",);
+            panic!("Error: End user name not already registered by calling connection function.",);
         }
-        self.energy_out_by_end_user.get(end_user_name).unwrap()[timestep_index]
-            .fetch_add(amount_demanded, Ordering::SeqCst);
 
-        Ok(())
+        self.energy_out_by_end_user[end_user_name][timestep_index]
+            .fetch_add(amount_demanded, Ordering::SeqCst);
     }
 
     pub fn connect_diverter(
@@ -906,14 +897,8 @@ impl EnergySupply {
             }
         }
 
-        self.energy_into_battery_from_generation
-            .get(timestep_idx)
-            .unwrap()
-            .store(0., Ordering::SeqCst);
-        self.energy_battery_to_consumption
-            .get(timestep_idx)
-            .unwrap()
-            .store(0., Ordering::SeqCst);
+        self.energy_into_battery_from_generation[timestep_idx].store(0., Ordering::SeqCst);
+        self.energy_battery_to_consumption[timestep_idx].store(0., Ordering::SeqCst);
 
         let supplies_sum = supplies
             .iter()
@@ -924,7 +909,7 @@ impl EnergySupply {
             .map(|d| d.load(Ordering::SeqCst))
             .sum_with_accumulator::<Sum2<_>>();
 
-        self.beta_factor.get(timestep_idx).unwrap().store(
+        self.beta_factor[timestep_idx].store(
             self.beta_factor_function(-supplies_sum, demands_sum, BetaFactorFunction::Pv)?,
             Ordering::SeqCst,
         );
@@ -999,30 +984,16 @@ impl EnergySupply {
                 // supply_surplus is negative by convention and the cap makes it less negative,
                 // so (supply_surplus - surplus_before_cap) is the reduction in export
                 // magnitude, i.e. the curtailed energy (kWh, >= 0).
-                self.generation_curtailed
-                    .get(timestep_idx)
-                    .unwrap()
+                self.generation_curtailed[timestep_idx]
                     .fetch_add(supply_surplus - surplus_before_cap, Ordering::SeqCst);
             }
-            self.supply_surplus
-                .get(timestep_idx)
-                .unwrap()
-                .fetch_add(supply_surplus, Ordering::SeqCst);
+            self.supply_surplus[timestep_idx].fetch_add(supply_surplus, Ordering::SeqCst);
         }
 
-        self.demand_not_met
-            .get(timestep_idx)
-            .unwrap()
-            .fetch_add(demand_not_met, Ordering::SeqCst);
-        self.grid_to_consumption
-            .get(timestep_idx)
-            .unwrap()
-            .fetch_add(demand_not_met, Ordering::SeqCst);
+        self.demand_not_met[timestep_idx].fetch_add(demand_not_met, Ordering::SeqCst);
+        self.grid_to_consumption[timestep_idx].fetch_add(demand_not_met, Ordering::SeqCst);
         // Report energy generated and consumed as positive number, so subtract negative number
-        self.energy_generated_consumed
-            .get(timestep_idx)
-            .unwrap()
-            .fetch_sub(supply_consumed, Ordering::SeqCst);
+        self.energy_generated_consumed[timestep_idx].fetch_sub(supply_consumed, Ordering::SeqCst);
 
         Ok(())
     }
@@ -1035,10 +1006,7 @@ impl EnergySupply {
         simtime: Timestep,
     ) -> anyhow::Result<f64> {
         let diverted = diverter.read().divert_surplus(supply_surplus, simtime)?;
-        self.energy_diverted
-            .get(simtime.index)
-            .unwrap()
-            .fetch_add(diverted, Ordering::SeqCst);
+        self.energy_diverted[simtime.index].fetch_add(diverted, Ordering::SeqCst);
 
         Ok(supply_surplus + diverted)
     }
@@ -1135,6 +1103,9 @@ pub struct EnergySupplyBuilder {
 
 impl EnergySupplyBuilder {
     pub fn new(fuel_type: FuelType, simulation_timesteps: usize) -> Self {
+        // allowing the panic as creating an EnergySupply here will always be Ok with this
+        // combination of basic parameters. The EnergySupply will be validated again on build.
+        #[allow(clippy::panic)]
         Self {
             energy_supply: EnergySupply::new(
                 fuel_type,
@@ -2598,9 +2569,7 @@ mod tests {
         let amount_demand = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0];
 
         for (t_idx, _) in simulation_time.iter().enumerate() {
-            energy_supply
-                .energy_out("shower", amount_demand[t_idx], t_idx)
-                .unwrap();
+            energy_supply.energy_out("shower", amount_demand[t_idx], t_idx);
 
             assert_eq!(energy_supply.demand_total[t_idx].load(Ordering::SeqCst), 0.);
             assert_eq!(
@@ -2608,8 +2577,13 @@ mod tests {
                 amount_demand[t_idx]
             );
         }
-        // Check an error is raised with new end user name
-        assert!(energy_supply.energy_out("electricshower", 10., 0).is_err());
+        // error case pushed to next test as this should panic as would represent a logical error in the library
+    }
+
+    #[rstest]
+    #[should_panic]
+    fn test_energy_out_with_unregistered_end_user(energy_supply: EnergySupply) {
+        energy_supply.energy_out("electricshower", 10., 0);
     }
 
     #[fixture]

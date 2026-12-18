@@ -84,6 +84,7 @@ pub enum WindowShadingNoReveal {
 
 impl From<WindowShading> for WindowShadingNoReveal {
     fn from(window_shading: WindowShading) -> Self {
+        #[allow(clippy::panic)]
         match window_shading {
             WindowShading::Obstacle(obstacle) => Self::Obstacle(obstacle),
             WindowShading::Overhang(overhang) => Self::Overhang(overhang),
