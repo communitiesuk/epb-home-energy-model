@@ -1825,7 +1825,7 @@ impl CombinationTimeControl {
                 }
                 self.evaluate_control_in_req_period(control, simtime)
             })
-        }).collect_vec(); // need to collect the iterator here so has_* variables are populated
+        }).collect::<Result<Vec<_>, _>>()?; // need to collect the iterator here so has_* variables are populated
 
         // Ensure valid combinations
         Ok(
@@ -1839,8 +1839,7 @@ impl CombinationTimeControl {
                     }
                     // Combine results using AND for OnOff + Setpoint combination
                     results
-                        .into_iter()
-                        .process_results(|mut iter| iter.all(|x| x))?
+                        .into_iter().all(|x| x)
                 }
                 (true, false) => {
                     bail!(
@@ -1849,23 +1848,23 @@ impl CombinationTimeControl {
                 }
                 (false, true) => {
                     // Apply operations for Setpoint + Setpoint combinations based on the operation
-                    let results = results.into_iter();
+                    let mut results = results.into_iter();
                     match operation {
                         ControlCombinationOperation::And => {
-                            results.process_results(|mut iter| iter.all(|x| x))?
+                            results.all(|x| x)
                         }
                         ControlCombinationOperation::Or => {
-                            results.process_results(|mut iter| iter.any(|x| x))?
+                            results.any(|x| x)
                         }
                         ControlCombinationOperation::Xor => {
                             // XOR is true if exactly one result is true
-                            results.process_results(|iter| iter.filter(|x| *x).count() == 1)?
+                            results.filter(|x| *x).count() == 1
                         }
                         ControlCombinationOperation::Max | ControlCombinationOperation::Min | ControlCombinationOperation::Mean => {
                             // MAX/MIN/MEAN are numeric operations for setpoints.
                             // In boolean context (in_required_period), use OR logic:
                             // "is any of the combined controls in its required period?"
-                            results.process_results(|mut iter| iter.any(|x| x))?
+                            results.any(|x| x)
                         },
                         _ => {
                             bail!("Unsupported combination operation encountered ('{operation:?}')")
@@ -4754,6 +4753,7 @@ mod tests {
                 .is_err());
         }
 
+        #[rstest]
         fn test_evaluate_combination_in_req_period_invalid(
             combination_control_req: CombinationTimeControl,
             simulation_time: SimulationTimeIterator,
