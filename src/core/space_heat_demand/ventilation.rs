@@ -35,10 +35,9 @@ use argmin::{
 use indexmap::IndexMap;
 use itertools::Itertools;
 use parking_lot::RwLock;
-use serde::Serialize;
+use serde_enum_str::Serialize_enum_str;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fmt::{Display, Formatter};
 use std::sync::{Arc, LazyLock};
 use thiserror::Error;
 
@@ -587,7 +586,7 @@ fn sign(value: f64) -> i8 {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize_enum_str)]
 pub(crate) enum MechVentType {
     #[serde(rename = "Intermittent MEV")]
     IntermittentMev,
@@ -599,16 +598,6 @@ pub(crate) enum MechVentType {
     Mvhr,
     #[serde(rename = "Positive input ventilation")]
     PositiveInputVentilation,
-}
-
-impl Display for MechVentType {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}",
-            serde_json::to_value(self).unwrap().as_str().unwrap()
-        )
-    }
 }
 
 impl MechVentType {
