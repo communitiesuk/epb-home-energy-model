@@ -1,9 +1,10 @@
-use crate::core::common::{WaterSupply, WaterSupplyBehaviour};
+use crate::core::common::{WaterSupply, WaterSupplyBehaviour, WaterTemperatures};
 use crate::core::energy_supply::energy_supply::EnergySupplyConnection;
 use crate::core::simulation_time::Timestep;
 use crate::core::water_heat_demand::misc::{water_demand_to_kwh, WaterEventResult};
 use accurate::{sum::Sum2, traits::*};
 use approx::relative_eq;
+use smallvec::smallvec;
 
 #[derive(Debug, Clone)]
 pub struct PointOfUse {
@@ -36,9 +37,9 @@ impl PointOfUse {
         &self,
         volume_req: f64,
         _volume_req_already: Option<f64>,
-    ) -> Vec<(f64, f64)> {
+    ) -> WaterTemperatures {
         // Always supplies the whole volume at the same temperature, so list has a single element
-        vec![(self.temp_hot_water, volume_req)]
+        smallvec![(self.temp_hot_water, volume_req)]
     }
 
     pub fn demand_hot_water(
@@ -86,6 +87,7 @@ impl PointOfUse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::common::water_temperatures;
     use crate::core::energy_supply::energy_supply::EnergySupplyBuilder;
     use crate::core::simulation_time::{SimulationTime, SimulationTimeIterator};
     use crate::core::water_heat_demand::misc::WaterEventResultType;
@@ -205,6 +207,9 @@ mod tests {
 
     #[rstest]
     fn test_get_temp_hot_water(point_of_use: PointOfUse) {
-        assert_eq!(point_of_use.get_temp_hot_water(20., None), vec![(55., 20.)]);
+        assert_eq!(
+            point_of_use.get_temp_hot_water(20., None),
+            water_temperatures(&[(55., 20.)])
+        );
     }
 }

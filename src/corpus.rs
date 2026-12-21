@@ -1,4 +1,4 @@
-use crate::core::common::WaterSupply;
+use crate::core::common::{WaterSupply, WaterTemperatures};
 use crate::core::controls::time_control::{
     ChargeControl, CombinationTimeControl, CompositeRangeTimeControl, Control, ControlSetPoint,
     HeatSourceControl, OnOffControl, OnOffCostMinimisingTimeControl, OnOffTimeControl,
@@ -6311,7 +6311,7 @@ pub trait HotWaterSourceBehaviour: std::fmt::Debug {
         volume_required: f64,
         volume_required_already: f64,
         simtime: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>>;
+    ) -> anyhow::Result<WaterTemperatures>;
     fn internal_gains(&self) -> Option<f64> {
         None
     }
@@ -6369,7 +6369,7 @@ impl HotWaterSourceBehaviour for HotWaterSource {
         volume_required: f64,
         volume_required_already: f64,
         simtime: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    ) -> anyhow::Result<WaterTemperatures> {
         match self {
             HotWaterSource::PreHeated(hot_water_storage_tank) => hot_water_storage_tank
                 .get_temp_hot_water(volume_required, volume_required_already, simtime),
@@ -6473,7 +6473,7 @@ impl HotWaterSourceBehaviour for HeatBatteryHotWaterSource {
         volume_required: f64,
         volume_required_already: f64,
         simtime: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    ) -> anyhow::Result<WaterTemperatures> {
         match self {
             HeatBatteryHotWaterSource::Pcm(pcm) => {
                 pcm.get_temp_hot_water(volume_required, volume_required_already.into(), simtime)

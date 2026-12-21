@@ -1,5 +1,5 @@
 use crate::compare_floats::{max_of_2, min_of_2};
-use crate::core::common::{WaterSupply, WaterSupplyBehaviour};
+use crate::core::common::{WaterSupply, WaterSupplyBehaviour, WaterTemperatures};
 use crate::core::controls::time_control::{CompositeRangeTimeControl, ControlSetPoint};
 use crate::core::energy_supply::energy_supply::{EnergySupply, EnergySupplyConnection};
 use crate::core::heating_systems::common::HeatingServiceType;
@@ -12,6 +12,7 @@ use approx::relative_eq;
 use arcstr::ArcStr;
 use indexmap::IndexMap;
 use parking_lot::{Mutex, RwLock};
+use smallvec::smallvec;
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
@@ -54,9 +55,9 @@ impl HeatNetworkServiceWaterDirect {
         &self,
         volume_req: f64,
         _volume_req_already: Option<f64>,
-    ) -> Vec<(f64, f64)> {
+    ) -> WaterTemperatures {
         // Always supplies the whole volume at the same temperature, so list has a single element
-        vec![(self.temperature_hot_water, volume_req)]
+        smallvec![(self.temperature_hot_water, volume_req)]
     }
 
     /// Demand energy for hot water (in kWh) from the heat network
@@ -499,6 +500,7 @@ impl HeatNetwork {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::common::water_temperatures;
     use crate::core::controls::time_control::{RangeTimeControl, SetpointTimeControl};
     use crate::core::energy_supply::energy_supply::EnergySupplyBuilder;
     use crate::core::simulation_time::SimulationTime;
@@ -697,7 +699,7 @@ mod tests {
     fn test_get_temp_hot_water(heat_network_service_water_direct: HeatNetworkServiceWaterDirect) {
         assert_eq!(
             heat_network_service_water_direct.get_temp_hot_water(12., None),
-            [(60., 12.)]
+            water_temperatures(&[(60., 12.)])
         );
     }
 

@@ -1,6 +1,6 @@
 use crate::compare_floats::min_of_2;
 /// This module provides object(s) to model the behaviour of heat batteries.
-use crate::core::common::{WaterSupply, WaterSupplyBehaviour};
+use crate::core::common::{WaterSupply, WaterSupplyBehaviour, WaterTemperatures};
 use crate::core::controls::time_control::{
     ChargeControl, CompositeRangeTimeControl, ControlSetPoint, RangeTimeControl,
 };
@@ -40,6 +40,7 @@ use atomic_float::AtomicF64;
 use indexmap::IndexMap;
 use itertools::Itertools;
 use parking_lot::RwLock;
+use smallvec::smallvec;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -290,7 +291,7 @@ impl HeatBatteryPcmServiceWaterDirect {
     fn temp_hot_water(&self, vol: f64, simtime: Timestep) -> anyhow::Result<f64> {
         let list_temp_vol = self.cold_feed.get_temp_cold_water(vol, simtime)?;
         let inlet_temp =
-            calculate_volume_weighted_average_temperature(list_temp_vol, Some(vol), None)?;
+            calculate_volume_weighted_average_temperature(&list_temp_vol, Some(vol), None)?;
 
         self.heat_battery
             .read()
@@ -302,7 +303,7 @@ impl HeatBatteryPcmServiceWaterDirect {
         volume_req: f64,
         volume_req_already: Option<f64>,
         timestep: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    ) -> anyhow::Result<WaterTemperatures> {
         let volume_req_already = volume_req_already.unwrap_or(0.);
 
         if relative_eq!(volume_req, 0., max_relative = 1e-09, epsilon = 1e-10) {
@@ -329,7 +330,7 @@ impl HeatBatteryPcmServiceWaterDirect {
                 / volume_req
         };
 
-        Ok(vec![(temp_hot_water_req, volume_req)])
+        Ok(smallvec![(temp_hot_water_req, volume_req)])
     }
 
     pub(crate) fn demand_hot_water(
@@ -354,7 +355,7 @@ impl HeatBatteryPcmServiceWaterDirect {
                 {
                     let list_temp_vol = self.cold_feed.draw_off_water(event.volume_hot, simtime)?;
                     let cold_temp = calculate_volume_weighted_average_temperature(
-                        list_temp_vol,
+                        &list_temp_vol,
                         Some(event.volume_hot), // This validates the volume
                         None,
                     )?;
@@ -378,7 +379,7 @@ impl HeatBatteryPcmServiceWaterDirect {
             // Fallback to sampling method if no events processed
             let cold_water_temp_vol = self.cold_feed.get_temp_cold_water(1., simtime)?;
 
-            calculate_volume_weighted_average_temperature(cold_water_temp_vol, Some(1.), None)?
+            calculate_volume_weighted_average_temperature(&cold_water_temp_vol, Some(1.), None)?
         };
 
         // Demand energy from heat battery
@@ -3357,7 +3358,7 @@ type ResultPerTimestep = IndexMap<(ArcStr, Option<ArcStr>), Vec<ResultParamValue
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::common::{MockWaterSupply, VaryingTempWaterSupply};
+    use crate::core::common::{water_temperatures, MockWaterSupply, VaryingTempWaterSupply};
     use crate::core::controls::time_control::{
         ChargeControl, CombinationTimeControl, SetpointTimeControl, TimeControl,
     };
@@ -3873,7 +3874,7 @@ mod tests {
             .get_temp_hot_water(20., None, timestep)
             .unwrap();
 
-        assert_eq!(actual, expected)
+        assert_eq!(actual, water_temperatures(&expected));
     }
 
     // skipping following python tests due to mocking:

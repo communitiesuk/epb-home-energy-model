@@ -1,4 +1,6 @@
+use crate::core::common::WaterTemperatures;
 use crate::core::simulation_time::Timestep;
+use smallvec::smallvec;
 
 /// This module provides objects to represent the source(s) of cold water.
 
@@ -24,17 +26,17 @@ impl ColdWaterSource {
     }
 
     /// Return the cold water temperature and volume for the current timestep
-    pub fn get_temp_cold_water(&self, volume_needed: f64, simtime: Timestep) -> Vec<(f64, f64)> {
+    pub fn get_temp_cold_water(&self, volume_needed: f64, simtime: Timestep) -> WaterTemperatures {
         let time_series_idx = simtime.time_series_idx(self.start_day, self.time_series_step);
         let temperature = *self
             .cold_water_temps
             .get(time_series_idx)
             .expect("The cold water source was not set up with values for the entire simulation");
 
-        vec![(temperature, volume_needed)]
+        smallvec![(temperature, volume_needed)]
     }
 
-    pub fn draw_off_water(&self, volume_needed: f64, simtime: Timestep) -> Vec<(f64, f64)> {
+    pub fn draw_off_water(&self, volume_needed: f64, simtime: Timestep) -> WaterTemperatures {
         self.get_temp_cold_water(volume_needed, simtime)
     }
 }
@@ -42,6 +44,7 @@ impl ColdWaterSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::common::water_temperatures;
     use crate::core::simulation_time::SimulationTime;
     use pretty_assertions::assert_eq;
 
@@ -53,12 +56,12 @@ mod tests {
         for (idx, t_it) in simulation_time.iter().enumerate() {
             assert_eq!(
                 cold_water_source.draw_off_water(10., t_it),
-                vec!((water_temps[idx], 10.)),
+                water_temperatures(&[(water_temps[idx], 10.)]),
                 "incorrect water temp returned"
             );
             assert_eq!(
                 cold_water_source.get_temp_cold_water(10., t_it),
-                vec!((water_temps[idx], 10.)),
+                water_temperatures(&[(water_temps[idx], 10.)]),
                 "incorrect water temp returned"
             );
         }

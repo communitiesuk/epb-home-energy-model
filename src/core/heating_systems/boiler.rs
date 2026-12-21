@@ -1,5 +1,5 @@
 use crate::compare_floats::{max_of_2, min_of_2};
-use crate::core::common::{WaterSupply, WaterSupplyBehaviour};
+use crate::core::common::{WaterSupply, WaterSupplyBehaviour, WaterTemperatures};
 use crate::core::controls::time_control::{
     CompositeRangeTimeControl, ControlSetPoint, OnOffTimeControl,
 };
@@ -24,6 +24,7 @@ use arcstr::ArcStr;
 use atomic_float::AtomicF64;
 use indexmap::IndexMap;
 use parking_lot::RwLock;
+use smallvec::smallvec;
 use std::cmp::PartialEq;
 use std::fmt;
 use std::sync::atomic::Ordering;
@@ -327,9 +328,9 @@ impl BoilerServiceWaterCombi {
         &self,
         volume_req: f64,
         _volume_req_already: Option<f64>,
-    ) -> Vec<(f64, f64)> {
+    ) -> WaterTemperatures {
         // Always supplies the whole volume at the same temperature, so list has a single element
-        vec![(self.temperature_hot_water_in_c, volume_req)]
+        smallvec![(self.temperature_hot_water_in_c, volume_req)]
     }
 
     fn get_daily_vol_factor(daily_hw_usage: f64, separate_dhw_tests: &BoilerHotWaterTest) -> f64 {
@@ -1932,7 +1933,7 @@ mod tests {
     }
 
     mod test_boiler_service_water_combi {
-        use crate::core::common::WaterSupply;
+        use crate::core::common::{water_temperatures, WaterSupply};
         use crate::core::controls::time_control::OnOffTimeControl;
         use crate::core::energy_supply::energy_supply::{EnergySupply, EnergySupplyBuilder};
         use crate::core::external_conditions::ExternalConditions;
@@ -2741,7 +2742,7 @@ mod tests {
         fn test_get_temp_hot_water(boiler_service: BoilerServiceWaterCombi) {
             assert_eq!(
                 boiler_service.get_temp_hot_water(10., None),
-                vec![(60., 10.)]
+                water_temperatures(&[(60., 10.)])
             );
         }
 

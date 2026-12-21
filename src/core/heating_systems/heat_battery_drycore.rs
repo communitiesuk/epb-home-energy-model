@@ -2,7 +2,7 @@
 //! This includes the common functionality for electrical storage and discharge
 //! that is shared between Electric Storage Heaters and Dry Core Heat Batteries.
 
-use crate::core::common::{WaterSupply, WaterSupplyBehaviour};
+use crate::core::common::{WaterSupply, WaterSupplyBehaviour, WaterTemperatures};
 use crate::core::controls::time_control::{
     ChargeControl, CompositeRangeTimeControl, ControlSetPoint,
 };
@@ -35,6 +35,7 @@ use either::Either;
 use indexmap::IndexMap;
 use itertools::Itertools;
 use parking_lot::RwLock;
+use smallvec::smallvec;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -971,7 +972,7 @@ impl HeatBatteryDryCoreServiceWaterDirect {
         volume_req: f64,
         volume_req_already: Option<f64>,
         simtime: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    ) -> anyhow::Result<WaterTemperatures> {
         let volume_req_already = volume_req_already.unwrap_or(0.0);
 
         if relative_eq!(volume_req, 0.0, epsilon = 1e-10, max_relative = 1e-9) {
@@ -981,7 +982,7 @@ impl HeatBatteryDryCoreServiceWaterDirect {
         let temp_hot_water = |volume| -> anyhow::Result<f64> {
             let list_temp_vol = self.cold_feed.get_temp_cold_water(volume, simtime)?;
             let inlet_temp =
-                calculate_volume_weighted_average_temperature(list_temp_vol, volume.into(), None)?;
+                calculate_volume_weighted_average_temperature(&list_temp_vol, volume.into(), None)?;
 
             Ok(self
                 .heat_battery
@@ -1007,7 +1008,7 @@ impl HeatBatteryDryCoreServiceWaterDirect {
                 / volume_req
         };
 
-        Ok(vec![(temp_hot_water_req, volume_req)])
+        Ok(smallvec![(temp_hot_water_req, volume_req)])
     }
 
     /// Process hot water demand directly from dry core heat battery
@@ -1035,7 +1036,7 @@ impl HeatBatteryDryCoreServiceWaterDirect {
 
                 let list_temp_vol = self.cold_feed.draw_off_water(event.volume_hot, simtime)?;
                 let cold_temp = calculate_volume_weighted_average_temperature(
-                    list_temp_vol,
+                    &list_temp_vol,
                     event.volume_hot.into(),
                     None,
                 )?; // this validates the volume
@@ -1055,7 +1056,7 @@ impl HeatBatteryDryCoreServiceWaterDirect {
         } else {
             // Fallback to sampling method if no events processed
             let cold_water_temp_vol = self.cold_feed.get_temp_cold_water(1.0, simtime)?;
-            calculate_volume_weighted_average_temperature(cold_water_temp_vol, 1.0.into(), None)?
+            calculate_volume_weighted_average_temperature(&cold_water_temp_vol, 1.0.into(), None)?
         };
 
         // Demand energy from heat battery

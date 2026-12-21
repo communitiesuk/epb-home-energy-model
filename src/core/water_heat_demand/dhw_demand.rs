@@ -1017,7 +1017,7 @@ fn input_to_water_distribution_pipework(
 pub mod tests {
     use super::*;
     use crate::compare_floats::max_of_2;
-    use crate::core::common::WaterSupply;
+    use crate::core::common::{water_temperatures, WaterSupply, WaterTemperatures};
     use crate::core::energy_supply::energy_supply::EnergySupplyBuilder;
     use crate::core::simulation_time::SimulationTime;
     use crate::core::water_heat_demand::cold_water_source::ColdWaterSource;
@@ -1030,6 +1030,7 @@ pub mod tests {
     use parking_lot::RwLock;
     use pretty_assertions::assert_eq;
     use rstest::*;
+    use smallvec::smallvec;
 
     #[derive(Clone, Debug)]
     pub enum HotWaterSourceMockKind {
@@ -1072,7 +1073,7 @@ pub mod tests {
             volume_required: f64,
             volume_required_already: f64,
             simtime: Timestep,
-        ) -> anyhow::Result<Vec<(f64, f64)>> {
+        ) -> anyhow::Result<WaterTemperatures> {
             match self {
                 HotWaterSourceMockKind::Simple(mock) => {
                     mock.get_temp_hot_water(volume_required, volume_required_already, simtime)
@@ -1147,16 +1148,16 @@ pub mod tests {
             volume_required: f64,
             volume_required_already: f64,
             _simtime: Timestep,
-        ) -> anyhow::Result<Vec<(f64, f64)>> {
+        ) -> anyhow::Result<WaterTemperatures> {
             let volume_req_cumulative = volume_required + volume_required_already;
             let frac_volume_req_already = volume_required_already / volume_req_cumulative;
             let frac_layer_1 = max_of_2(0.0, 0.6 - frac_volume_req_already);
             let frac_layer_2 = 0.4 - max_of_2(0.0, frac_volume_req_already - 0.6);
 
-            Ok(vec![
+            Ok(water_temperatures(&[
                 (55.0, volume_req_cumulative * frac_layer_1),
                 (45.0, volume_req_cumulative * frac_layer_2),
-            ])
+            ]))
         }
 
         fn internal_gains(&self) -> Option<f64> {
@@ -1193,9 +1194,9 @@ pub mod tests {
             volume_required: f64,
             volume_required_already: f64,
             _simtime: Timestep,
-        ) -> anyhow::Result<Vec<(f64, f64)>> {
+        ) -> anyhow::Result<WaterTemperatures> {
             let volume_req_cumulative = volume_required + volume_required_already;
-            Ok(vec![(55.0, volume_req_cumulative)])
+            Ok(smallvec![(55.0, volume_req_cumulative)])
         }
     }
 
@@ -1225,13 +1226,13 @@ pub mod tests {
             volume_required: f64,
             volume_required_already: f64,
             _simtime: Timestep,
-        ) -> anyhow::Result<Vec<(f64, f64)>> {
+        ) -> anyhow::Result<WaterTemperatures> {
             let volume_req_cumulative = volume_required + volume_required_already;
             let frac_volume_req_already = volume_required_already / volume_req_cumulative;
             let frac_layer_1 = max_of_2(0.0, 0.6 - frac_volume_req_already);
             let frac_layer_2 = 0.4 - max_of_2(0.0, frac_volume_req_already - 0.6);
 
-            Ok(vec![
+            Ok(smallvec![
                 (55.0, volume_req_cumulative * frac_layer_1),
                 (45.0, volume_req_cumulative * frac_layer_2),
             ])

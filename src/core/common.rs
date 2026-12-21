@@ -7,6 +7,9 @@ use crate::core::water_heat_demand::cold_water_source::ColdWaterSource;
 use parking_lot::Mutex;
 #[cfg(test)]
 use parking_lot::RwLock;
+#[cfg(test)]
+use smallvec::smallvec;
+use smallvec::SmallVec;
 use std::sync::Arc;
 
 pub trait WaterSupplyBehaviour: Clone {
@@ -14,13 +17,13 @@ pub trait WaterSupplyBehaviour: Clone {
         &self,
         volume_needed: f64,
         simtime: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>>;
+    ) -> anyhow::Result<WaterTemperatures>;
 
     fn draw_off_water(
         &self,
         volume_needed: f64,
         simtime: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>>;
+    ) -> anyhow::Result<WaterTemperatures>;
 
     fn ultimate_cold_water_source(&self) -> Self {
         self.clone()
@@ -62,12 +65,14 @@ impl From<&HotWaterStorageTank> for WaterSupply {
     }
 }
 
+pub(crate) type WaterTemperatures = SmallVec<[(f64, f64); 4]>;
+
 impl WaterSupplyBehaviour for WaterSupply {
     fn get_temp_cold_water(
         &self,
         volume_needed: f64,
         simtime: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    ) -> anyhow::Result<WaterTemperatures> {
         match self {
             WaterSupply::ColdWaterSource(cold_water_source) => {
                 Ok(cold_water_source.get_temp_cold_water(volume_needed, simtime))
@@ -83,7 +88,7 @@ impl WaterSupplyBehaviour for WaterSupply {
                     rw_lock.read().get_temp_cold_water(volume_needed, simtime)
                 }
                 #[cfg(test)]
-                HotWaterStorageTank::Mock(_source) => Ok(vec![]),
+                HotWaterStorageTank::Mock(_source) => Ok(Default::default()),
             },
             #[cfg(test)]
             WaterSupply::Mock(mock) => mock.get_temp_cold_water(volume_needed, simtime),
@@ -98,7 +103,7 @@ impl WaterSupplyBehaviour for WaterSupply {
         &self,
         volume_needed: f64,
         simtime: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    ) -> anyhow::Result<WaterTemperatures> {
         match self {
             WaterSupply::ColdWaterSource(cold_water_source) => {
                 Ok(cold_water_source.draw_off_water(volume_needed, simtime))
@@ -112,7 +117,7 @@ impl WaterSupplyBehaviour for WaterSupply {
                     rw_lock.read().draw_off_water(volume_needed, simtime)
                 }
                 #[cfg(test)]
-                HotWaterStorageTank::Mock(_source) => Ok(vec![]),
+                HotWaterStorageTank::Mock(_source) => Ok(Default::default()),
             },
             #[cfg(test)]
             WaterSupply::Mock(mock) => mock.draw_off_water(volume_needed, simtime),
@@ -150,15 +155,15 @@ impl WaterSupplyBehaviour for MockWaterSupply {
         &self,
         volume_needed: f64,
         _simtime: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
-        Ok(vec![(self.temperature, volume_needed)])
+    ) -> anyhow::Result<WaterTemperatures> {
+        Ok(smallvec![(self.temperature, volume_needed)])
     }
 
     fn draw_off_water(
         &self,
         volume_needed: f64,
         simtime: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    ) -> anyhow::Result<WaterTemperatures> {
         self.get_temp_cold_water(volume_needed, simtime)
     }
 }
@@ -200,20 +205,20 @@ impl VaryingTempWaterSupply {
 #[cfg(test)]
 // Set up cold feed to return different temperatures based on volume
 // Simulates drawing from a stratified tank or mixed sources
-fn varying_temp_by_volume(volume_needed: f64) -> Vec<(f64, f64)> {
+fn varying_temp_by_volume(volume_needed: f64) -> WaterTemperatures {
     let volume = volume_needed;
 
     if volume <= 10. {
         // Small volume - warm water from top of tank
-        vec![(15.0, volume)]
+        smallvec![(15.0, volume)]
     } else if volume <= 30. {
         // Medium volume - mix of warm and cold
         let warm_portion = 10.;
         let cold_portion = volume - 10.;
-        vec![(15.0, warm_portion), (8.0, cold_portion)]
+        smallvec![(15.0, warm_portion), (8.0, cold_portion)]
     } else {
         // Large volume - mostly cold water
-        vec![(15.0, 10.), (8.0, 20.), (5.0, volume - 30.)]
+        smallvec![(15.0, 10.), (8.0, 20.), (5.0, volume - 30.)]
     }
 }
 #[cfg(test)]
@@ -222,7 +227,7 @@ impl WaterSupplyBehaviour for VaryingTempWaterSupply {
         &self,
         volume_needed: f64,
         _simtime: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    ) -> anyhow::Result<WaterTemperatures> {
         Ok(varying_temp_by_volume(volume_needed))
     }
 
@@ -230,8 +235,18 @@ impl WaterSupplyBehaviour for VaryingTempWaterSupply {
         &self,
         volume_needed: f64,
         _simtime: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    ) -> anyhow::Result<WaterTemperatures> {
         self.register_call_to_draw_off_water(volume_needed);
         Ok(varying_temp_by_volume(volume_needed))
     }
+}
+
+#[cfg(test)]
+/// A test helper is needed to ergonomically create a smallvec with the right size of array backing
+pub fn water_temperatures(temps: &[(f64, f64)]) -> WaterTemperatures {
+    let mut water_temperatures = WaterTemperatures::new();
+    for (temp, volume) in temps {
+        water_temperatures.push((*temp, *volume));
+    }
+    water_temperatures
 }

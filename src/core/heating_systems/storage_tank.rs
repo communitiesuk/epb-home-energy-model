@@ -1,7 +1,7 @@
 use crate::compare_floats::{max_of_2, min_of_2};
 #[cfg(test)]
 use crate::core::common::MockWaterSupply;
-use crate::core::common::{WaterSupply, WaterSupplyBehaviour};
+use crate::core::common::{WaterSupply, WaterSupplyBehaviour, WaterTemperatures};
 use crate::core::controls::time_control::{
     CompositeRangeTimeControl, Control, ControlSetPoint, SetpointTimeControl,
 };
@@ -1381,7 +1381,7 @@ impl StorageTank {
         volume_req: f64,
         volume_req_already: Option<f64>,
         timestep: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    ) -> anyhow::Result<WaterTemperatures> {
         let volume_req_already = volume_req_already.unwrap_or(0.);
         let mut volume_req_cumulative = volume_req + volume_req_already;
 
@@ -1416,7 +1416,7 @@ impl StorageTank {
 
         // Base temperature on the part of the draw-off for volume_req, and
         // ignore any volume previously considered
-        let mut list_temp_vol_req: Vec<(f64, f64)> = vec![];
+        let mut list_temp_vol_req: WaterTemperatures = Default::default();
         let mut volume_still_to_satisfy = volume_req;
         for (layer_temp, layer_vol) in list_temp_vol.iter().rev() {
             let volume_from_current_layer = volume_still_to_satisfy.min(*layer_vol);
@@ -1435,7 +1435,7 @@ impl StorageTank {
             }
         }
 
-        Ok(list_temp_vol_req.into_iter().rev().collect_vec())
+        Ok(list_temp_vol_req.into_iter().rev().collect())
     }
 
     /// Appendix B B.2.8 Stand-by losses are usually determined in terms of energy losses during
@@ -1840,7 +1840,7 @@ impl StorageTank {
         &self,
         volume_needed: f64,
         timestep: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    ) -> anyhow::Result<WaterTemperatures> {
         // TODO this matches Python - is it correct?
         self.get_temp_hot_water(volume_needed, None, timestep)
     }
@@ -1850,7 +1850,7 @@ impl StorageTank {
         &self,
         volume_needed: f64,
         timestep: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    ) -> anyhow::Result<WaterTemperatures> {
         let list_temp_vol = self.get_temp_cold_water(volume_needed, timestep);
         self.draw_off_hot_water(volume_needed, timestep)?;
         list_temp_vol
@@ -2502,7 +2502,7 @@ impl SmartHotWaterTank {
         let t_u = self.temp_usable;
 
         // Cold inlet temperature
-        let list_temp_vol: Vec<(f64, f64)> = self
+        let list_temp_vol = self
             .storage_tank
             .cold_feed
             .get_temp_cold_water(self.storage_tank.volume_total_in_litres, simtime)?;
@@ -3302,7 +3302,7 @@ impl SmartHotWaterTank {
         volume_req: f64,
         volume_req_already: Option<f64>,
         timestep: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    ) -> anyhow::Result<WaterTemperatures> {
         self.storage_tank
             .get_temp_hot_water(volume_req, volume_req_already, timestep)
     }
@@ -3319,7 +3319,7 @@ impl SmartHotWaterTank {
         &self,
         volume_needed: f64,
         timestep: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    ) -> anyhow::Result<WaterTemperatures> {
         self.storage_tank.draw_off_water(volume_needed, timestep)
     }
 
@@ -3327,7 +3327,7 @@ impl SmartHotWaterTank {
         &self,
         volume_needed: f64,
         timestep: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    ) -> anyhow::Result<WaterTemperatures> {
         // TODO this matches Python - is it correct?
         self.storage_tank
             .get_temp_hot_water(volume_needed, None, timestep)
@@ -3491,7 +3491,7 @@ impl HotWaterSourceBehaviour for HotWaterStorageTank {
         volume_required: f64,
         volume_required_already: f64,
         simtime: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    ) -> anyhow::Result<WaterTemperatures> {
         match self {
             HotWaterStorageTank::StorageTank(rw_lock) => rw_lock.read().get_temp_hot_water(
                 volume_required,
@@ -3941,6 +3941,7 @@ impl SolarThermalSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::common::water_temperatures;
     use crate::core::controls::time_control::{
         ControlSetPoint, RangeTimeControl, ScheduleOrSetpointControl, SetpointTimeControl,
     };
@@ -5085,7 +5086,7 @@ mod tests {
             storage_tank1
                 .get_temp_hot_water(100.0, None, simtime)
                 .unwrap(),
-            expected
+            water_temperatures(&expected)
         );
     }
 
@@ -6090,23 +6091,23 @@ mod tests {
 
         // Note the below are draw_off_water, not draw_off_hot_water
         assert_eq!(
-            vec![(55.0, 0.0)],
+            water_temperatures(&[(55.0, 0.0)]),
             storage_tank1.draw_off_water(0., iteration).unwrap()
         );
 
         assert_eq!(
-            vec![(55.0, 22.3)],
+            water_temperatures(&[(55.0, 22.3)]),
             storage_tank1.draw_off_water(22.3, iteration).unwrap()
         );
 
         assert_eq!(
-            vec![
+            water_temperatures(&[
                 (55.0, 37.5),
                 (55.0, 37.5),
                 (55.0, 37.5),
                 (28.24, 37.5),
                 (10.0, 15.0)
-            ],
+            ]),
             storage_tank1.draw_off_water(165., iteration).unwrap()
         );
     }

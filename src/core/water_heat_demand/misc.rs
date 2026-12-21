@@ -1,3 +1,4 @@
+use crate::core::common::WaterTemperatures;
 use crate::core::material_properties::WATER;
 use crate::core::simulation_time::Timestep;
 use crate::core::water_heat_demand::dhw_demand::OutletType;
@@ -5,6 +6,7 @@ use accurate::{sum::Sum2, traits::*};
 use anyhow::bail;
 use approx::relative_eq;
 use itertools::Itertools;
+use smallvec::SmallVec;
 
 // Fraction of domestic hot water energy that becomes internal gains
 // This applies to both hot water usage and combi boiler losses
@@ -158,7 +160,7 @@ pub fn water_demand_to_kwh(
 /// * `Err(anyhow::Error)` - If an error occurs during the calculation.
 pub(crate) fn volume_hot_water_required<
     T: Fn(f64) -> anyhow::Result<f64>,
-    U: Fn(f64, Timestep) -> Vec<(f64, f64)>,
+    U: Fn(f64, Timestep) -> WaterTemperatures,
 >(
     volume_warm_water: f64,
     temperature_target: f64,
@@ -245,7 +247,7 @@ pub(crate) fn volume_hot_water_required<
 /// Returns:
 ///     Volume-weighted average temperature
 pub(crate) fn calculate_volume_weighted_average_temperature(
-    temp_volume_pairs: Vec<(f64, f64)>,
+    temp_volume_pairs: &WaterTemperatures,
     expected_volume: Option<f64>,
     tolerance: Option<f64>,
 ) -> anyhow::Result<f64> {
@@ -255,11 +257,11 @@ pub(crate) fn calculate_volume_weighted_average_temperature(
 
     let tolerance = tolerance.unwrap_or(1e-10);
     let mut temp_volume_products = vec![];
-    let mut volumes = vec![];
+    let mut volumes: SmallVec<[f64; 4]> = Default::default();
 
     for (temp, volume) in temp_volume_pairs {
         temp_volume_products.push(temp * volume);
-        volumes.push(volume);
+        volumes.push(*volume);
     }
 
     // Equivalent of using Python's math.fsum instead of sum() for better numerical accuracy with floating point arithmetic
@@ -286,6 +288,7 @@ pub(crate) fn calculate_volume_weighted_average_temperature(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::common::water_temperatures;
     use approx::assert_relative_eq;
     use pretty_assertions::assert_eq;
 
@@ -318,11 +321,11 @@ mod tests {
     #[test]
     fn test_valid_calculation() {
         // Test normal volume-weighted average calculation
-        let temp_vol_pairs = vec![(10., 5.), (20., 3.), (30., 2.)];
+        let temp_vol_pairs = water_temperatures(&[(10., 5.), (20., 3.), (30., 2.)]);
         let expected_temp = 17.;
 
         let result =
-            calculate_volume_weighted_average_temperature(temp_vol_pairs, None, None).unwrap();
+            calculate_volume_weighted_average_temperature(&temp_vol_pairs, None, None).unwrap();
 
         assert!(relative_eq!(result, expected_temp, max_relative = 1e-10));
     }
@@ -330,11 +333,11 @@ mod tests {
     #[test]
     fn test_volume_validation_success() {
         // Test that volume validation passes when volumes match
-        let temp_vol_pairs = vec![(15., 3.), (25., 7.)];
+        let temp_vol_pairs = water_temperatures(&[(15., 3.), (25., 7.)]);
         let expected_volume = 10.;
 
         let result = calculate_volume_weighted_average_temperature(
-            temp_vol_pairs,
+            &temp_vol_pairs,
             Some(expected_volume),
             None,
         )
@@ -347,24 +350,25 @@ mod tests {
     #[should_panic = "Volume mismatch: expected 5, got 10"]
     fn test_volume_validation_failure() {
         // Test that volume validation fails when volumes don't match
-        let temp_vol_pairs = vec![(15., 3.), (25., 7.)]; // Total = 10.0
+        let temp_vol_pairs = water_temperatures(&[(15., 3.), (25., 7.)]); // Total = 10.0
         let expected_volume = 5.;
 
-        calculate_volume_weighted_average_temperature(temp_vol_pairs, Some(expected_volume), None)
+        calculate_volume_weighted_average_temperature(&temp_vol_pairs, Some(expected_volume), None)
             .unwrap();
     }
     #[test]
     #[should_panic = "temp_volume_pairs is empty"]
     fn test_empty_list_error() {
         // Test that empty list raises appropriate error
-        calculate_volume_weighted_average_temperature(vec![], None, None).unwrap();
+        calculate_volume_weighted_average_temperature(&water_temperatures(&[]), None, None)
+            .unwrap();
     }
 
     #[test]
     #[should_panic = "total volume is zero"]
     fn test_zero_volume_error() {
-        let temp_vol_pairs = vec![(15., 0.), (25., 0.)];
+        let temp_vol_pairs = water_temperatures(&[(15., 0.), (25., 0.)]);
 
-        calculate_volume_weighted_average_temperature(temp_vol_pairs, None, None).unwrap();
+        calculate_volume_weighted_average_temperature(&temp_vol_pairs, None, None).unwrap();
     }
 }
