@@ -176,7 +176,7 @@ impl MixerShower {
                 WwhrsConfiguration::AShowerAndWaterHeatingSystem | WwhrsConfiguration::BShower,
             ) => {
                 // Systems A and B: shower's cold feed comes through WWHRS
-                wwhrs.lock().draw_off_water(volume_cold_water, simtime)?;
+                wwhrs.lock().draw_off_water(volume_cold_water, simtime);
             }
             _ => {
                 // System C or no WWHRS: shower's cold feed comes from mains

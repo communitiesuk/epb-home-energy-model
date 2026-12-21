@@ -398,8 +398,8 @@ fn get_facade_direction(
     orientation: Orientation360,
     pitch: f64,
     wind_direction: Orientation360,
-) -> anyhow::Result<FacadeDirection> {
-    Ok(if f_cross {
+) -> FacadeDirection {
+    if f_cross {
         if pitch < 10. {
             FacadeDirection::Roof10
         } else if pitch <= 30. {
@@ -436,7 +436,7 @@ fn get_facade_direction(
         } else {
             FacadeDirection::WindSeg5
         }
-    })
+    }
 }
 
 // we split the python get_c_p_path method into two methods below:
@@ -448,7 +448,7 @@ fn get_pressure_coefficient_from_pitch_and_orientation(
     orientation: Orientation360,
     pitch: f64,
 ) -> anyhow::Result<f64> {
-    let facade_direction = get_facade_direction(f_cross, orientation, pitch, wind_direction)?;
+    let facade_direction = get_facade_direction(f_cross, orientation, pitch, wind_direction);
     get_pressure_coefficient(f_cross, shield_class, z, facade_direction)
 }
 
@@ -4070,59 +4070,59 @@ mod tests {
     #[test]
     fn test_get_facade_direction() {
         assert_eq!(
-            get_facade_direction(true, 0.0.into(), 5., 0.0.into()).unwrap(),
+            get_facade_direction(true, 0.0.into(), 5., 0.0.into()),
             FacadeDirection::Roof10
         );
         assert_eq!(
-            get_facade_direction(true, 0.0.into(), 20., 0.0.into()).unwrap(),
+            get_facade_direction(true, 0.0.into(), 20., 0.0.into()),
             FacadeDirection::Roof10_30
         );
         assert_eq!(
-            get_facade_direction(true, 0.0.into(), 45., 0.0.into()).unwrap(),
+            get_facade_direction(true, 0.0.into(), 45., 0.0.into()),
             FacadeDirection::Roof30
         );
         assert_eq!(
-            get_facade_direction(true, 0.0.into(), 70., 0.0.into()).unwrap(),
+            get_facade_direction(true, 0.0.into(), 70., 0.0.into()),
             FacadeDirection::WindSeg1
         );
         assert_eq!(
-            get_facade_direction(true, 60.0.into(), 70., 0.0.into()).unwrap(),
+            get_facade_direction(true, 60.0.into(), 70., 0.0.into()),
             FacadeDirection::WindSeg2
         );
         assert_eq!(
-            get_facade_direction(true, 90.0.into(), 70., 0.0.into()).unwrap(),
+            get_facade_direction(true, 90.0.into(), 70., 0.0.into()),
             FacadeDirection::WindSeg3
         );
         assert_eq!(
-            get_facade_direction(true, 140.0.into(), 70., 0.0.into()).unwrap(),
+            get_facade_direction(true, 140.0.into(), 70., 0.0.into()),
             FacadeDirection::WindSeg4
         );
         assert_eq!(
-            get_facade_direction(true, 160.0.into(), 70., 0.0.into()).unwrap(),
+            get_facade_direction(true, 160.0.into(), 70., 0.0.into()),
             FacadeDirection::WindSeg5
         );
         assert_eq!(
-            get_facade_direction(false, 0.0.into(), 45., 0.0.into()).unwrap(),
+            get_facade_direction(false, 0.0.into(), 45., 0.0.into()),
             FacadeDirection::Roof
         );
         assert_eq!(
-            get_facade_direction(false, 0.0.into(), 70., 0.0.into()).unwrap(),
+            get_facade_direction(false, 0.0.into(), 70., 0.0.into()),
             FacadeDirection::WindSeg1
         );
         assert_eq!(
-            get_facade_direction(false, 60.0.into(), 70., 0.0.into()).unwrap(),
+            get_facade_direction(false, 60.0.into(), 70., 0.0.into()),
             FacadeDirection::WindSeg2
         );
         assert_eq!(
-            get_facade_direction(false, 90.0.into(), 70., 0.0.into()).unwrap(),
+            get_facade_direction(false, 90.0.into(), 70., 0.0.into()),
             FacadeDirection::WindSeg3
         );
         assert_eq!(
-            get_facade_direction(false, 140.0.into(), 70., 0.0.into()).unwrap(),
+            get_facade_direction(false, 140.0.into(), 70., 0.0.into()),
             FacadeDirection::WindSeg4
         );
         assert_eq!(
-            get_facade_direction(false, 160.0.into(), 70., 0.0.into()).unwrap(),
+            get_facade_direction(false, 160.0.into(), 70., 0.0.into()),
             FacadeDirection::WindSeg5
         );
     }

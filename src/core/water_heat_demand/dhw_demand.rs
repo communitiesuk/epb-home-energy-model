@@ -222,7 +222,7 @@ impl DomesticHotWaterDemand {
 
             for data in hw_pipework_inputs.get(hws_name).unwrap() {
                 let pipework =
-                    input_to_water_distribution_pipework(data, total_number_tapping_points)?;
+                    input_to_water_distribution_pipework(data, total_number_tapping_points);
                 let entry = hot_water_distribution_pipework.get_mut(hws_name).unwrap();
                 entry.push(pipework);
             }
@@ -1000,7 +1000,7 @@ fn input_to_other_water_events(
 fn input_to_water_distribution_pipework(
     input: &WaterPipeworkSimple,
     total_number_tapping_points: usize,
-) -> anyhow::Result<PipeworkSimple> {
+) -> PipeworkSimple {
     // TODO check this is up to date
     // Calculate average length of pipework between HW system and tapping point
     let length_average = input.length / total_number_tapping_points as f64;
@@ -1011,7 +1011,6 @@ fn input_to_water_distribution_pipework(
         length_average,
         PipeworkContents::Water,
     )
-    .map_err(anyhow::Error::msg)
 }
 
 #[cfg(test)]

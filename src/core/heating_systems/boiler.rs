@@ -74,20 +74,22 @@ impl BoilerForBoilerService {
                 keep_hot_on,
                 combi_boiler_config,
             ),
-            BoilerForBoilerService::DirectElectricBoiler(boiler) => boiler.write().demand_energy(
-                service_name,
-                service_type,
-                energy_output_required,
-                temp_flow,
-                temp_return_feed,
-                hybrid_service_bool,
-                time_start,
-                time_elapsed_hp,
-                update_heat_source_state,
-                combi_loss,
-                keep_hot_on,
-                combi_boiler_config,
-            ),
+            BoilerForBoilerService::DirectElectricBoiler(boiler) => {
+                Ok(boiler.write().demand_energy(
+                    service_name,
+                    service_type,
+                    energy_output_required,
+                    temp_flow,
+                    temp_return_feed,
+                    hybrid_service_bool,
+                    time_start,
+                    time_elapsed_hp,
+                    update_heat_source_state,
+                    combi_loss,
+                    keep_hot_on,
+                    combi_boiler_config,
+                ))
+            }
         }
     }
 
@@ -558,12 +560,12 @@ impl BoilerServiceWaterRegular {
         service_name: ArcStr,
         // We have consolidated controls into one field to match the validation logic Python has
         control: CompositeRangeTimeControl,
-    ) -> anyhow::Result<Self> {
-        Ok(Self {
+    ) -> Self {
+        Self {
             boiler,
             service_name,
             control,
-        })
+        }
     }
 
     /// Return setpoint (not necessarily temperature)
@@ -1138,11 +1140,11 @@ impl Boiler {
         control: CompositeRangeTimeControl,
     ) -> anyhow::Result<BoilerServiceWaterRegular> {
         boiler.write().create_service_connection(service_name)?;
-        BoilerServiceWaterRegular::new(
+        Ok(BoilerServiceWaterRegular::new(
             BoilerForBoilerService::Boiler(boiler.clone()),
             service_name.into(),
             control,
-        )
+        ))
     }
 
     /// Return a BoilerServiceSpace object and create an EnergySupplyConnection for it
@@ -2935,7 +2937,6 @@ mod tests {
                 "boiler_test".into(),
                 range_time_control.into(),
             )
-            .unwrap()
         }
 
         // skipping test_init_with_invalid_values because not we've made it impossible

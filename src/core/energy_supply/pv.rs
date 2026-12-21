@@ -347,7 +347,7 @@ impl OnSiteGeneration for PhotovoltaicSystem {
         // Inverter will calculate the efficiency and apply ac/dc limits and return energy delivered to the supply connection
         let total_energy_delivered = self
             .inverter
-            .produce_energy(power_input_inverter, timestep.index)?;
+            .produce_energy(power_input_inverter, timestep.index);
         let total_energy_lost = total_energy_produced - total_energy_delivered;
 
         Ok((total_energy_delivered, total_energy_lost))

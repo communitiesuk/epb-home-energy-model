@@ -1,6 +1,7 @@
 #![allow(
     clippy::too_many_arguments,
     clippy::doc_overindented_list_items,
+    clippy::unnecessary_wraps,
     dead_code
 )]
 

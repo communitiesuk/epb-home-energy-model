@@ -495,7 +495,7 @@ impl WwhrsInstantaneous {
         &self,
         volume_needed: f64,
         simtime: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    ) -> Vec<(f64, f64)> {
         let mut result: Vec<(f64, f64)> = Vec::new();
 
         if self.preheated_volume_remaining.load(Ordering::SeqCst) > 0.
@@ -527,7 +527,7 @@ impl WwhrsInstantaneous {
             );
         }
 
-        Ok(result)
+        result
     }
 
     /// Draw water, consuming pre-heated volume if available.
@@ -540,11 +540,7 @@ impl WwhrsInstantaneous {
     ///
     /// Returns:
     ///   List of (temperature, volume) tuples for the water drawn.
-    pub(crate) fn draw_off_water(
-        &self,
-        volume_needed: f64,
-        simtime: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    pub(crate) fn draw_off_water(&self, volume_needed: f64, simtime: Timestep) -> Vec<(f64, f64)> {
         let mut result: Vec<(f64, f64)> = Vec::new();
 
         if self.preheated_volume_remaining.load(Ordering::SeqCst) > 0.
@@ -575,7 +571,7 @@ impl WwhrsInstantaneous {
             );
         }
 
-        Ok(result)
+        result
     }
 
     /// Set the time when this WWHRS was last used (for future expansion).
@@ -1244,21 +1240,15 @@ mod tests {
         .unwrap();
 
         // // Initial temperature should be from cold water source (no pre-heated water)
-        assert_eq!(
-            wwhrs.get_temp_cold_water(10.0, simtime).unwrap(),
-            vec![(17.0, 10.0)]
-        );
+        assert_eq!(wwhrs.get_temp_cold_water(10.0, simtime), vec![(17.0, 10.0)]);
 
         // Test registering pre-heated volume
         wwhrs.register_preheated_volume(20.0, 12.0).unwrap();
-        assert_eq!(
-            wwhrs.get_temp_cold_water(12.0, simtime).unwrap(),
-            vec![(20.0, 12.0)]
-        );
+        assert_eq!(wwhrs.get_temp_cold_water(12.0, simtime), vec![(20.0, 12.0)]);
 
         // Test that requesting more than registered returns mix of pre-heated and mains
         wwhrs.register_preheated_volume(20.0, 5.0).unwrap();
-        let result = wwhrs.get_temp_cold_water(12.0, simtime).unwrap();
+        let result = wwhrs.get_temp_cold_water(12.0, simtime);
         assert_eq!(result[0], (20.0, 12.0));
     }
 
@@ -1519,21 +1509,21 @@ mod tests {
         .unwrap();
 
         // With no pre-heated water, should return mains temperature
-        let result = wwhrs.draw_off_water(15.0, simtime).unwrap();
+        let result = wwhrs.draw_off_water(15.0, simtime);
         assert_eq!(result, vec![(17.0, 15.0)]);
 
         // Register pre-heated volume and draw less than available
         wwhrs.register_preheated_volume(25.0, 30.0).unwrap();
-        let result = wwhrs.draw_off_water(20.0, simtime).unwrap();
+        let result = wwhrs.draw_off_water(20.0, simtime);
         assert_eq!(result, vec![(25.0, 20.0)]);
 
         // Draw again - should get remaining 10L pre-heated, then mains
-        let result = wwhrs.draw_off_water(15.0, simtime).unwrap();
+        let result = wwhrs.draw_off_water(15.0, simtime);
         assert_eq!(result[0], (25.0, 10.0)); // Remaining pre-heated
         assert_eq!(result[1], (17.0, 5.0)); // Rest from mains
 
         // Draw again - all pre-heated exhausted, should get mains only
-        let result = wwhrs.draw_off_water(10.0, simtime).unwrap();
+        let result = wwhrs.draw_off_water(10.0, simtime);
         assert_eq!(result, vec![(17.0, 10.0)]);
     }
 
@@ -1568,9 +1558,7 @@ mod tests {
 
         // Weighted average: (20*10 + 35*20) / 30 = (200 + 700) / 30 = 30.0
         // Total volume: 30.0
-        let result = wwhrs
-            .get_temp_cold_water(30.0, simulation_time.iter().current_iteration())
-            .unwrap();
+        let result = wwhrs.get_temp_cold_water(30.0, simulation_time.iter().current_iteration());
         assert_eq!(result, vec![(30.0, 30.0)]);
     }
 
@@ -1601,9 +1589,7 @@ mod tests {
         wwhrs.register_preheated_volume(25.0, 0.0).unwrap();
 
         // Should return mains temperature (no pre-heated water registered)
-        let result = wwhrs
-            .get_temp_cold_water(10.0, simulation_time.iter().current_iteration())
-            .unwrap();
+        let result = wwhrs.get_temp_cold_water(10.0, simulation_time.iter().current_iteration());
         assert_eq!(result, vec![(17.0, 10.0)]);
     }
 
@@ -1633,12 +1619,8 @@ mod tests {
         wwhrs.register_preheated_volume(22.0, 15.0).unwrap();
 
         // Call get_temp_cold_water multiple times
-        let result1 = wwhrs
-            .get_temp_cold_water(10.0, simulation_time.iter().current_iteration())
-            .unwrap();
-        let result2 = wwhrs
-            .get_temp_cold_water(10.0, simulation_time.iter().current_iteration())
-            .unwrap();
+        let result1 = wwhrs.get_temp_cold_water(10.0, simulation_time.iter().current_iteration());
+        let result2 = wwhrs.get_temp_cold_water(10.0, simulation_time.iter().current_iteration());
 
         // Both should return pre-heated temperature (volume not consumed)
         assert_eq!(result1, vec![(22.0, 10.0)]);
@@ -1673,11 +1655,11 @@ mod tests {
         wwhrs.register_preheated_volume(22.0, 15.0).unwrap();
 
         // First draw consumes pre-heated volume
-        let result1 = wwhrs.draw_off_water(10.0, simtime).unwrap();
+        let result1 = wwhrs.draw_off_water(10.0, simtime);
         assert_eq!(result1, vec![(22.0, 10.0)]);
 
         // Second draw - only 5L pre-heated remaining
-        let result2 = wwhrs.draw_off_water(10.0, simtime).unwrap();
+        let result2 = wwhrs.draw_off_water(10.0, simtime);
         assert_eq!(result2[0], (22.0, 5.0)); // Remaining pre-heated
         assert_eq!(result2[1], (17.0, 5.0)); // Rest from mains
     }
@@ -1738,14 +1720,14 @@ mod tests {
         wwhrs.register_preheated_volume(25.0, 20.0).unwrap();
 
         // Verify pre-heated volume is available
-        let result = wwhrs.get_temp_cold_water(10.0, simtime).unwrap();
+        let result = wwhrs.get_temp_cold_water(10.0, simtime);
         assert_eq!(result, vec![(25.0, 10.0)]);
 
         // Call timestep_end to reset
         wwhrs.timestep_end();
 
         // After reset, should return mains temperature
-        let result = wwhrs.get_temp_cold_water(10.0, simtime).unwrap();
+        let result = wwhrs.get_temp_cold_water(10.0, simtime);
         assert_eq!(result, vec![(17.0, 10.0)]);
     }
 
@@ -1778,7 +1760,7 @@ mod tests {
         wwhrs.register_preheated_volume(22.0, 8.0).unwrap();
 
         // Request more than available - should get mix of pre-heated and mains
-        let result = wwhrs.get_temp_cold_water(15.0, simtime).unwrap();
+        let result = wwhrs.get_temp_cold_water(15.0, simtime);
 
         // First 8L at pre-heated temp, remaining 7L at mains temp (17.0)
         assert_eq!(result.len(), 2);

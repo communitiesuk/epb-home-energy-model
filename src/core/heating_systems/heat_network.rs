@@ -453,7 +453,7 @@ impl HeatNetwork {
     }
 
     /// Calculations to be done at the end of each timestep
-    pub fn timestep_end(&mut self, timestep_idx: usize) -> anyhow::Result<()> {
+    pub fn timestep_end(&mut self, timestep_idx: usize) {
         // Energy required to overcome losses
         self.energy_supply_connection_aux
             .demand_energy(self.hiu_loss(), timestep_idx);
@@ -463,13 +463,11 @@ impl HeatNetwork {
         let timestep = self.simulation_timestep;
         let time_remaining_current_timestep = timestep - self.total_time_running_current_timestep;
 
-        self.calc_auxiliary_energy(timestep, time_remaining_current_timestep, timestep_idx)?;
+        self.calc_auxiliary_energy(timestep, time_remaining_current_timestep, timestep_idx);
 
         // Variables below need to be reset at the end of each timestep
         self.total_time_running_current_timestep = Default::default();
         self.pump_running_time_current_timestep = Default::default();
-
-        Ok(())
     }
 
     /// Standing heat loss from the HIU (heat interface unit) in kWh
@@ -490,13 +488,11 @@ impl HeatNetwork {
         timestep: f64,
         _time_remaining_current_timestep: f64,
         timestep_idx: usize,
-    ) -> anyhow::Result<()> {
+    ) {
         let mut energy_aux = self.pump_running_time_current_timestep * self.power_circ_pump;
         energy_aux += timestep * self.power_aux;
         self.energy_supply_connection_aux
             .demand_energy(energy_aux, timestep_idx);
-
-        Ok(())
     }
 }
 
@@ -678,10 +674,7 @@ mod tests {
                 expected_demand[t_idx],
                 max_relative = 1e-3
             );
-            heat_network_for_water_direct
-                .lock()
-                .timestep_end(t_idx)
-                .unwrap();
+            heat_network_for_water_direct.lock().timestep_end(t_idx);
         }
     }
 
@@ -834,7 +827,7 @@ mod tests {
                     .unwrap(),
                 [7.0, 2.0][t_idx]
             );
-            heat_network.lock().timestep_end(t_idx).unwrap();
+            heat_network.lock().timestep_end(t_idx);
         }
     }
 
@@ -860,7 +853,7 @@ mod tests {
                 ),
                 [7.0, 7.0][t_idx]
             );
-            heat_network.lock().timestep_end(t_idx).unwrap();
+            heat_network.lock().timestep_end(t_idx);
         }
     }
 
@@ -1116,7 +1109,7 @@ mod tests {
                 ),
                 [5.0, 5.0, 0.0][t_idx]
             );
-            heat_network_for_service_space.timestep_end(t_idx).unwrap();
+            heat_network_for_service_space.timestep_end(t_idx);
         }
     }
 
@@ -1212,7 +1205,7 @@ mod tests {
                     .unwrap(),
                 [2.0, 6.0][t_idx]
             );
-            heat_network.lock().timestep_end(t_idx).unwrap();
+            heat_network.lock().timestep_end(t_idx);
             assert_eq!(
                 energy_supply.read().results_by_end_user()["heat_network_test"][t_idx],
                 [2.0, 6.0][t_idx],

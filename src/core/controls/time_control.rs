@@ -118,7 +118,15 @@ impl OnOffControl {
             OnOffControl::RangeTime(control) => control,
         } {
             pub(crate) fn is_on(&self, timestep: Timestep) -> bool;
-            pub(crate) fn in_required_period(&self, timestep: Timestep) -> Option<bool>;
+        }
+    }
+
+    pub(crate) fn in_required_period(&self, timestep: Timestep) -> Option<bool> {
+        match self {
+            OnOffControl::OnOffTime(control) => control.in_required_period(timestep),
+            OnOffControl::OnOffMinimisingTime(control) => control.in_required_period(timestep),
+            OnOffControl::ControlWithSetpoint(control) => control.in_required_period(timestep),
+            OnOffControl::RangeTime(control) => Some(control.in_required_period(timestep)),
         }
     }
 }
@@ -168,7 +176,7 @@ impl SetpointOrCombinationControl {
     pub(crate) fn in_required_period(&self, timestep: Timestep) -> Option<bool> {
         match self {
             SetpointOrCombinationControl::SetpointTime(control) => {
-                control.in_required_period(timestep)
+                Some(control.in_required_period(timestep))
             }
             SetpointOrCombinationControl::CombinationTime(control) => {
                 control.in_required_period(timestep)
@@ -213,10 +221,19 @@ impl ControlSetPoint {
             #[cfg(test)]
             ControlSetPoint::Mock(x) => x,
         } {
-            pub(crate) fn in_required_period(&self, timestep: Timestep) -> Option<bool>;
             pub(crate) fn is_on(&self, timestep: Timestep) -> bool;
             pub(crate) fn setpnt(&self, timestep: Timestep) -> Option<f64>;
             pub(crate) fn setpnt_required(&self, timestep: Timestep) -> Option<f64>;
+        }
+    }
+
+    pub(crate) fn in_required_period(&self, timestep: Timestep) -> Option<bool> {
+        match self {
+            ControlSetPoint::SetpointTime(x) => Some(x.in_required_period(timestep)),
+            ControlSetPoint::CombinationTime(x) => x.in_required_period(timestep),
+            ControlSetPoint::Charge(x) => x.in_required_period(timestep),
+            #[cfg(test)]
+            ControlSetPoint::Mock(x) => x.in_required_period(timestep),
         }
     }
 }
@@ -790,8 +807,8 @@ impl ChargeControl {
         self.obscure_error_reporter.report(anyhow!("Calculation of limiting factor linked to external sensor for automatic control failed.")).and_return(0.)
     }
 
-    pub fn in_required_period(&self, timestep: Timestep) -> Option<bool> {
-        Some(self.is_on(timestep))
+    pub fn in_required_period(&self, timestep: Timestep) -> bool {
+        self.is_on(timestep)
     }
 
     pub fn setpnt(&self, timestep: Timestep) -> Option<f64> {
@@ -1094,7 +1111,7 @@ impl RangeTimeControl {
         (setpnt_lower, setpnt_upper)
     }
 
-    pub(crate) fn in_required_period(&self, timestep: Timestep) -> Option<bool> {
+    pub(crate) fn in_required_period(&self, timestep: Timestep) -> bool {
         // Return true if current time is inside specified time for heating/cooling
         let idx = timestep.index;
 
@@ -1113,7 +1130,7 @@ impl RangeTimeControl {
             }
         };
 
-        Some(setpnt_lower_is_set && setpnt_upper_is_set)
+        setpnt_lower_is_set && setpnt_upper_is_set
     }
 
     // this correlates to python's _is_on
@@ -1250,10 +1267,10 @@ impl SetpointTimeControl {
     ///
     /// (not including timesteps where system is only on due to min or max
     /// setpoint or advanced start)
-    pub(crate) fn in_required_period(&self, timestep: Timestep) -> Option<bool> {
+    pub(crate) fn in_required_period(&self, timestep: Timestep) -> bool {
         let schedule_idx = timestep.time_series_idx(self.start_day, self.time_series_step);
         let setpnt = self.schedule[schedule_idx];
-        Some(setpnt.is_some())
+        setpnt.is_some()
     }
 
     fn is_on_for_timestep_idx(&self, schedule_idx: usize) -> bool {
@@ -1307,10 +1324,7 @@ impl SetpointTimeControl {
     /// Outside the required period it is None, since the minimum and maximum setpoints then
     /// apply setbacks rather than a requirement.
     pub(crate) fn setpnt_required(&self, timestep: Timestep) -> Option<f64> {
-        if self
-            .in_required_period(timestep)
-            .is_none_or(|whether| !whether)
-        {
+        if !self.in_required_period(timestep) {
             return None;
         }
 
@@ -1780,9 +1794,7 @@ impl CombinationTimeControl {
         match control {
             TimeControl::OnOff(c) => c.is_on(simtime),
             TimeControl::OnOffCostMinimising(c) => c.is_on(simtime),
-            TimeControl::Setpoint(c) => c
-                .in_required_period(simtime)
-                .expect("SetpointTimeControl in_required_period() method will always return Some"),
+            TimeControl::Setpoint(c) => c.in_required_period(simtime),
             TimeControl::Combination(_) => {
                 unreachable!("CombinationTimeControl can't contain another CombinationTimeControl")
             }
@@ -2467,39 +2479,37 @@ mod tests {
             let expected = [true, false, false, true, false, true, true, true];
             for t_it in simulation_time_iterator {
                 assert_eq!(
-                    time_control.in_required_period(t_it).unwrap(),
+                    time_control.in_required_period(t_it),
                     expected[t_it.index],
                     "incorrect in_required_period value returned for control with no min or max set, iteration {}",
                     t_it.index + 1
                 );
                 assert_eq!(
-                    time_control_min.in_required_period(t_it).unwrap(),
+                    time_control_min.in_required_period(t_it),
                     expected[t_it.index],
                     "incorrect in_required_period value returned for control with min set, iteration {}",
                     t_it.index + 1
                 );
                 assert_eq!(
-                    time_control_max.in_required_period(t_it).unwrap(),
+                    time_control_max.in_required_period(t_it),
                     expected[t_it.index],
                     "incorrect in_required_period value returned for control with max set, iteration {}",
                     t_it.index + 1
                 );
                 assert_eq!(
-                    time_control_min_max.in_required_period(t_it).unwrap(),
+                    time_control_min_max.in_required_period(t_it),
                     expected[t_it.index],
                     "incorrect in_required_period value returned for control with min and max set, iteration {}",
                     t_it.index + 1
                 );
                 assert_eq!(
-                    time_control_advstart.in_required_period(t_it).unwrap(),
+                    time_control_advstart.in_required_period(t_it),
                     expected[t_it.index],
                     "incorrect in_required_period value returned for control with advanced start, iteration {}",
                     t_it.index + 1
                 );
                 assert_eq!(
-                    time_control_advstart_min_max
-                        .in_required_period(t_it)
-                        .unwrap(),
+                    time_control_advstart_min_max.in_required_period(t_it),
                     expected[t_it.index],
                     "incorrect in_required_period value returned for control with advanced start, iteration {}",
                     t_it.index + 1
@@ -2811,10 +2821,7 @@ mod tests {
                 for (t_idx, t_it) in simtime.iter().enumerate() {
                     assert_eq!(control.setpnt(t_it), expected[t_idx]);
                     assert_eq!(control.setpnt_required(t_it), schedule[t_idx]);
-                    assert_eq!(
-                        control.in_required_period(t_it).unwrap(),
-                        schedule[t_idx].is_some()
-                    );
+                    assert_eq!(control.in_required_period(t_it), schedule[t_idx].is_some());
                 }
             }
         }
@@ -3031,7 +3038,7 @@ mod tests {
 
             for t_it in simulation_time_iterator() {
                 assert_eq!(
-                    range_time_control.in_required_period(t_it).unwrap(),
+                    range_time_control.in_required_period(t_it),
                     results[t_it.index]
                 );
             }
@@ -4192,7 +4199,7 @@ mod tests {
             .unwrap();
 
             let actual = charge_control.in_required_period(timestep);
-            assert_eq!(actual, Some(true));
+            assert_eq!(actual, true);
 
             let schedule = [false; 8];
 
@@ -4205,7 +4212,7 @@ mod tests {
             .unwrap();
 
             let actual = charge_control.in_required_period(timestep);
-            assert_eq!(actual, Some(false));
+            assert_eq!(actual, false);
         }
 
         #[rstest]

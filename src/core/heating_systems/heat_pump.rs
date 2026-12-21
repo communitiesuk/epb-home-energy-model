@@ -1053,7 +1053,7 @@ impl HeatPumpTestData {
         &self,
         design_flow_temp: &OrderedFloat<f64>,
         exergy_lr_op_cond: f64,
-    ) -> anyhow::Result<(f64, f64, f64, f64)> {
+    ) -> (f64, f64, f64, f64) {
         // For each design flow temperature, find load ratios in test data
         // either side of load ratio calculated for operating conditions.
         let design_flow_temp_data = &self.test_data[design_flow_temp];
@@ -1085,7 +1085,7 @@ impl HeatPumpTestData {
         let eff_below = design_flow_temp_data[idx - 1].exergetic_eff;
         let eff_above = design_flow_temp_data[idx].exergetic_eff;
 
-        Ok((lr_below, lr_above, eff_below, eff_above))
+        (lr_below, lr_above, eff_below, eff_above)
     }
 
     fn exer_eff_op_cond(
@@ -1111,7 +1111,7 @@ impl HeatPumpTestData {
                     **design_flow_temp,
                 )?;
                 let (lr_below, lr_above, eff_below, eff_above) =
-                    self.lr_eff_either_side_of_op_cond(design_flow_temp, lr_op_cond)?;
+                    self.lr_eff_either_side_of_op_cond(design_flow_temp, lr_op_cond);
 
                 // CALCM-01 - DAHPSE - V2.0_DRAFT13, section 4.5.4
                 // Get exergy efficiency by interpolating between figures above and
@@ -1436,8 +1436,8 @@ impl HeatPumpServiceWater {
     }
 
     /// Return water heating setpoint (not necessarily temperature)
-    pub(crate) fn setpnt(&self, timestep: Timestep) -> anyhow::Result<(Option<f64>, Option<f64>)> {
-        Ok(self.control.setpnt(timestep))
+    pub(crate) fn setpnt(&self, timestep: Timestep) -> (Option<f64>, Option<f64>) {
+        self.control.setpnt(timestep)
     }
 
     fn check_temp_flow_within_operating_limit(&self, temp_flow_in_c: f64) -> anyhow::Result<()> {
@@ -1619,8 +1619,8 @@ impl HeatPumpServiceSpace {
         control: ControlSetPoint,
         volume_heated: f64,
         boiler_service_space: Option<Arc<Mutex<BoilerServiceSpace>>>,
-    ) -> anyhow::Result<Self> {
-        Ok(Self {
+    ) -> Self {
+        Self {
             heat_pump,
             service_name,
             emitter_type,
@@ -1632,7 +1632,7 @@ impl HeatPumpServiceSpace {
                 .expect("design_flow_temp_op_cond expected to be above absolute zero"),
             hybrid_boiler_service: boiler_service_space,
             volume_heated,
-        })
+        }
     }
 
     pub fn is_on(&self, timestep: Timestep) -> bool {
@@ -1860,7 +1860,7 @@ impl HeatPumpWarmAir {
         temp_flow: f64,
         frac_convective: f64,
         volume_heated: f64,
-    ) -> anyhow::Result<Self> {
+    ) -> Self {
         let temp_limit_upper_in_c = temp_flow;
         let heat_pump_service_space = HeatPumpServiceSpace::new(
             heat_pump,
@@ -1872,14 +1872,14 @@ impl HeatPumpWarmAir {
             control,
             volume_heated,
             None,
-        )?;
+        );
 
-        Ok(Self {
+        Self {
             heat_pump_service_space,
             frac_convective,
             temp_flow,
             temp_return: temp_flow,
-        })
+        }
     }
 
     pub fn temp_setpnt(&self, timestep: Timestep) -> Option<f64> {
@@ -2481,7 +2481,7 @@ impl HeatPump {
             }
         }
         Self::create_service_connection(heat_pump.clone(), service_name)?;
-        HeatPumpServiceSpace::new(
+        Ok(HeatPumpServiceSpace::new(
             heat_pump,
             service_name.into(),
             emitter_type,
@@ -2491,7 +2491,7 @@ impl HeatPump {
             control,
             volume_heated,
             boiler_service,
-        )
+        ))
     }
 
     pub(crate) fn create_service_space_heating_warm_air(
@@ -2534,7 +2534,7 @@ impl HeatPump {
         );
 
         Self::create_service_connection(heat_pump.clone(), service_name)?;
-        HeatPumpWarmAir::new(
+        Ok(HeatPumpWarmAir::new(
             heat_pump,
             service_name,
             temp_diff_emit_design,
@@ -2543,7 +2543,7 @@ impl HeatPump {
             temp_flow,
             frac_convective,
             volume_heated,
-        )
+        ))
     }
 
     /// Get source temp according to rules in CALCM-01 - DAHPSE - V2.0_DRAFT13, 3.1.1
@@ -3945,7 +3945,7 @@ impl HeatPump {
     }
 
     /// Calculate energy extracted from heat source (heat network or environment such as ground)
-    fn extract_energy_from_source(&self, timestep_idx: usize) -> anyhow::Result<()> {
+    fn extract_energy_from_source(&self, timestep_idx: usize) {
         for service_data in self.service_results.read().iter() {
             if let ServiceResult::Full(service_data) = service_data {
                 let HeatPumpEnergyCalculation {
@@ -3965,7 +3965,6 @@ impl HeatPump {
                     .demand_energy(energy_extracted_hp, timestep_idx);
             }
         }
-        Ok(())
     }
 
     /// Calculations to be done at the end of each timestep
@@ -4012,7 +4011,7 @@ impl HeatPump {
             )?;
 
         if self.energy_supply_heat_source.is_some() {
-            self.extract_energy_from_source(timestep_idx)?;
+            self.extract_energy_from_source(timestep_idx);
         }
 
         // If detailed results are to be output, save the results from the current timestep
@@ -4805,8 +4804,8 @@ impl HeatPumpHotWaterOnly {
         self.initial_efficiency * in_use_factor_mismatch
     }
 
-    pub(crate) fn setpnt(&self, timestep: Timestep) -> anyhow::Result<(Option<f64>, Option<f64>)> {
-        Ok(self.control.setpnt(timestep))
+    pub(crate) fn setpnt(&self, timestep: Timestep) -> (Option<f64>, Option<f64>) {
+        self.control.setpnt(timestep)
     }
 
     /// Demand energy (in kWh) from the heat pump
@@ -6031,8 +6030,7 @@ mod tests {
         for exergy_lr_op_cond in [1.2, 1.4, 1.6] {
             for flow_temp in [35., 55.] {
                 let (lr_below, lr_above, eff_below, eff_above) = test_data
-                    .lr_eff_either_side_of_op_cond(&OrderedFloat(flow_temp), exergy_lr_op_cond)
-                    .unwrap();
+                    .lr_eff_either_side_of_op_cond(&OrderedFloat(flow_temp), exergy_lr_op_cond);
                 assert_relative_eq!(lr_below, results_lr_below[i], max_relative = 1e-7);
                 assert_ulps_eq!(lr_above, results_lr_above[i],);
                 assert_relative_eq!(eff_below, results_eff_below[i], max_relative = 1e-7);
@@ -6043,9 +6041,7 @@ mod tests {
 
         // first load ratio in the test data cannot be greater than the load ratio at operating conditions
         assert_eq!(
-            test_data
-                .lr_eff_either_side_of_op_cond(&OrderedFloat(55.), 0.9)
-                .unwrap(),
+            test_data.lr_eff_either_side_of_op_cond(&OrderedFloat(55.), 0.9),
             (
                 1.,
                 1.0000000000030207,
@@ -6333,8 +6329,7 @@ mod tests {
         simulation_time_for_heat_pump: SimulationTime,
     ) {
         let (setpnt_min, setpnt_max) = heat_pump_service_water
-            .setpnt(simulation_time_for_heat_pump.iter().current_iteration())
-            .unwrap();
+            .setpnt(simulation_time_for_heat_pump.iter().current_iteration());
 
         assert_eq!(setpnt_min, Some(10.));
         assert_eq!(setpnt_max, Some(20.));
@@ -6520,7 +6515,6 @@ mod tests {
             100.,
             None,
         )
-        .unwrap()
     }
 
     #[rstest]
@@ -6607,7 +6601,6 @@ mod tests {
             0.7,
             12.,
         )
-        .unwrap()
     }
 
     #[rstest]
@@ -11798,7 +11791,7 @@ mod tests {
 
         let test_service_results = heat_pump_with_nw.service_results.read().clone();
         // Call the method under test
-        heat_pump_with_nw.extract_energy_from_source(0).unwrap();
+        heat_pump_with_nw.extract_energy_from_source(0);
         let actual_service_results = heat_pump_with_nw.service_results.read().clone();
         assert_eq!(actual_service_results, test_service_results);
 
@@ -12828,7 +12821,7 @@ mod tests {
         let heat_pump =
             create_heat_pump_hw_only_with_defaults(None, None, None, simulation_time_for_heat_pump);
 
-        let (minsetpnt, maxsetpnt) = heat_pump.setpnt(simtime).unwrap();
+        let (minsetpnt, maxsetpnt) = heat_pump.setpnt(simtime);
 
         assert_eq!(minsetpnt, Some(52.));
         assert_eq!(maxsetpnt, Some(60.));

@@ -73,18 +73,18 @@ impl PipeworkSimple {
         internal_diameter: f64,
         length: f64,
         contents: PipeworkContents,
-    ) -> Result<Self, InvalidPipeworkInput> {
+    ) -> Self {
         let volume = Self::calculate_volume(internal_diameter, length);
         let contents_properties = match contents {
             PipeworkContents::Water => *WATER,
             PipeworkContents::Glycol25 => *GLYCOL25,
         };
-        Ok(Self {
+        Self {
             location,
             length_in_m: length,
             volume_litres: volume,
             contents_properties,
-        })
+        }
     }
 
     fn calculate_volume(internal_diameter: f64, length: f64) -> f64 {
@@ -178,7 +178,7 @@ impl Pipework {
         }
 
         let simple_pipework =
-            PipeworkSimple::new(location, internal_diameter_in_m, length_in_m, contents)?;
+            PipeworkSimple::new(location, internal_diameter_in_m, length_in_m, contents);
 
         let internal_htc = Self::get_internal_heat_transfer_coefficient(contents);
         let external_htc = Self::get_external_heat_transfer_coefficient(reflective);
@@ -483,7 +483,6 @@ mod tests {
             2.5,
             PipeworkContents::Water,
         )
-        .unwrap()
     }
 
     #[fixture]
@@ -494,7 +493,6 @@ mod tests {
             7.,
             PipeworkContents::Water,
         )
-        .unwrap()
     }
 
     #[test]
@@ -504,8 +502,7 @@ mod tests {
             0.05,
             7.,
             PipeworkContents::Glycol25,
-        )
-        .unwrap();
+        );
 
         assert_eq!(pipe.contents_properties, *GLYCOL25);
     }

@@ -130,11 +130,11 @@ impl DirectElectricBoiler {
         control: CompositeRangeTimeControl,
     ) -> anyhow::Result<BoilerServiceWaterRegular> {
         boiler.write().create_service_connection(service_name)?;
-        BoilerServiceWaterRegular::new(
+        Ok(BoilerServiceWaterRegular::new(
             BoilerForBoilerService::DirectElectricBoiler(boiler.clone()),
             service_name.into(),
             control,
-        )
+        ))
     }
 
     /// Return a BoilerServiceSpace object and create an EnergySupplyConnection for it
@@ -217,7 +217,7 @@ impl DirectElectricBoiler {
         combi_loss: Option<f64>,
         keep_hot_on: Option<bool>,
         combi_boiler_config: Option<CombiBoilerConfig>,
-    ) -> anyhow::Result<(f64, Option<f64>)> {
+    ) -> (f64, Option<f64>) {
         // Account for time control where present. If no control present, assume
         // system is always active (except for basic thermostatic control, which
         // is implicit in demand calculation).
@@ -274,11 +274,11 @@ impl DirectElectricBoiler {
             self.service_results.write().push(service_result);
         }
 
-        Ok(if hybrid_service_bool {
+        if hybrid_service_bool {
             (energy_output_provided, Some(time_running_current_service))
         } else {
             (energy_output_provided, None)
-        })
+        }
     }
 
     /// Calculate boiler electrical demand for all services (excl. auxiliary),
@@ -609,26 +609,24 @@ mod tests {
         // time (10 / 24 h) is well within the 1 h timestep, leaving capacity
         // for the second call.
         for (t_idx, _) in simulation_time.iter().enumerate() {
-            let result = boiler
-                .demand_energy(
-                    "boiler_demand_energy",
-                    ServiceType::WaterCombi,
-                    10.,
-                    Some(45.),
-                    Some(37.),
-                    Some(false),
-                    None,
-                    None,
-                    None,
-                    Some(1.2),
-                    None,
-                    Some(CombiBoilerConfig::KeepHot {
-                        keep_hot_fuel: CombiKeepHotFuel::MainBoilerFuel,
-                        keep_hot_test_hours: None,
-                        keep_hot_control: None,
-                    }),
-                )
-                .unwrap();
+            let result = boiler.demand_energy(
+                "boiler_demand_energy",
+                ServiceType::WaterCombi,
+                10.,
+                Some(45.),
+                Some(37.),
+                Some(false),
+                None,
+                None,
+                None,
+                Some(1.2),
+                None,
+                Some(CombiBoilerConfig::KeepHot {
+                    keep_hot_fuel: CombiKeepHotFuel::MainBoilerFuel,
+                    keep_hot_test_hours: None,
+                    keep_hot_control: None,
+                }),
+            );
 
             assert_eq!(result, [(10., None), (10., None)][t_idx]);
         }
@@ -638,22 +636,20 @@ mod tests {
             .unwrap();
 
         for (t_idx, _) in simulation_time.iter().enumerate() {
-            let result = boiler
-                .demand_energy(
-                    "boiler_demand_energy_with_hybrid",
-                    ServiceType::Space,
-                    100.,
-                    Some(45.),
-                    Some(37.),
-                    Some(true),
-                    None,
-                    Some(0.),
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-                .unwrap();
+            let result = boiler.demand_energy(
+                "boiler_demand_energy_with_hybrid",
+                ServiceType::Space,
+                100.,
+                Some(45.),
+                Some(37.),
+                Some(true),
+                None,
+                Some(0.),
+                None,
+                None,
+                None,
+                None,
+            );
 
             assert_eq!(result, [(24., Some(1.)), (24., Some(1.))][t_idx]);
         }
@@ -664,22 +660,20 @@ mod tests {
             .unwrap();
 
         for (t_idx, _) in simulation_time.iter().enumerate() {
-            let result = boiler
-                .demand_energy(
-                    "boiler_demand_energy_hybrid_time_elapsed",
-                    ServiceType::Space,
-                    100.,
-                    Some(45.),
-                    Some(37.),
-                    Some(true),
-                    None,
-                    Some(0.5),
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-                .unwrap();
+            let result = boiler.demand_energy(
+                "boiler_demand_energy_hybrid_time_elapsed",
+                ServiceType::Space,
+                100.,
+                Some(45.),
+                Some(37.),
+                Some(true),
+                None,
+                Some(0.5),
+                None,
+                None,
+                None,
+                None,
+            );
 
             assert_eq!(result, [(12., Some(0.5)), (12., Some(0.5))][t_idx]);
         }
@@ -707,44 +701,40 @@ mod tests {
         boiler.create_service_connection("service_b").unwrap();
 
         // First call: 10 kWh easily within the 24 kWh single-timestep capacity
-        let result_a = boiler
-            .demand_energy(
-                "service_a",
-                ServiceType::Space,
-                10.,
-                Some(45.),
-                Some(37.),
-                Some(false),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap();
+        let result_a = boiler.demand_energy(
+            "service_a",
+            ServiceType::Space,
+            10.,
+            Some(45.),
+            Some(37.),
+            Some(false),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
 
         // 10 kWh < 24 kWh capacity, so delivered in full
         assert_eq!(result_a, (10., None));
 
         // Second call in the same timestep (no timestep_end between):
         // remaining time = 1 - 10/24 = 14/24 h, max output = 24 × 14/24 = 14 kWh
-        let result_b = boiler
-            .demand_energy(
-                "service_b",
-                ServiceType::Space,
-                20.,
-                Some(45.),
-                Some(37.),
-                Some(false),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap();
+        let result_b = boiler.demand_energy(
+            "service_b",
+            ServiceType::Space,
+            20.,
+            Some(45.),
+            Some(37.),
+            Some(false),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
 
         assert_relative_eq!(result_b.0, 14.);
         assert_eq!(result_b.1, None);
@@ -759,22 +749,20 @@ mod tests {
             .create_service_connection("boiler_demand_energy")
             .unwrap();
 
-        boiler
-            .demand_energy(
-                "boiler_demand_energy",
-                ServiceType::WaterCombi,
-                10.,
-                Some(45.),
-                Some(60.),
-                Some(false),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap();
+        boiler.demand_energy(
+            "boiler_demand_energy",
+            ServiceType::WaterCombi,
+            10.,
+            Some(45.),
+            Some(60.),
+            Some(false),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
 
         // Running time = energy_delivered / rated_power = 10 / 24
         assert_relative_eq!(

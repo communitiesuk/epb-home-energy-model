@@ -72,7 +72,9 @@ impl WaterSupplyBehaviour for WaterSupply {
             WaterSupply::ColdWaterSource(cold_water_source) => {
                 Ok(cold_water_source.get_temp_cold_water(volume_needed, simtime))
             }
-            WaterSupply::Wwhrs(wwhrs) => wwhrs.lock().get_temp_cold_water(volume_needed, simtime),
+            WaterSupply::Wwhrs(wwhrs) => {
+                Ok(wwhrs.lock().get_temp_cold_water(volume_needed, simtime))
+            }
             WaterSupply::Preheated(storage_tank) => match storage_tank {
                 HotWaterStorageTank::StorageTank(rw_lock) => {
                     rw_lock.read().get_temp_cold_water(volume_needed, simtime)
@@ -101,7 +103,7 @@ impl WaterSupplyBehaviour for WaterSupply {
             WaterSupply::ColdWaterSource(cold_water_source) => {
                 Ok(cold_water_source.draw_off_water(volume_needed, simtime))
             }
-            WaterSupply::Wwhrs(wwhrs) => wwhrs.lock().draw_off_water(volume_needed, simtime),
+            WaterSupply::Wwhrs(wwhrs) => Ok(wwhrs.lock().draw_off_water(volume_needed, simtime)),
             WaterSupply::Preheated(storage_tank) => match storage_tank {
                 HotWaterStorageTank::StorageTank(rw_lock) => {
                     rw_lock.read().draw_off_water(volume_needed, simtime)

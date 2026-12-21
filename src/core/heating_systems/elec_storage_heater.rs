@@ -164,7 +164,7 @@ impl ElecStorageHeater {
         self.control.setpnt(timestep)
     }
 
-    pub(crate) fn in_required_period(&self, timestep: Timestep) -> Option<bool> {
+    pub(crate) fn in_required_period(&self, timestep: Timestep) -> bool {
         self.control.in_required_period(timestep)
     }
 
@@ -781,7 +781,7 @@ mod tests {
         for (t_idx, t_it) in simulation_time_iterator.enumerate() {
             assert_eq!(
                 elec_storage_heater.in_required_period(t_it),
-                Some(expected_values[t_idx]),
+                expected_values[t_idx],
             );
         }
     }

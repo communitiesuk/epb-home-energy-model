@@ -206,9 +206,9 @@ impl HeatSourceWet {
             }
             HeatSourceWet::HeatNetworkWaterStorage(storage) => storage.setpnt(simtime),
             HeatSourceWet::HeatBatteryHotWater(battery) => battery.setpnt(simtime),
-            HeatSourceWet::HeatPumpWater(heat_pump_water) => heat_pump_water.setpnt(simtime)?,
+            HeatSourceWet::HeatPumpWater(heat_pump_water) => heat_pump_water.setpnt(simtime),
             HeatSourceWet::HeatPumpWaterOnly(heat_pump_water_only) => {
-                heat_pump_water_only.setpnt(simtime)?
+                heat_pump_water_only.setpnt(simtime)
             }
         })
     }
@@ -328,7 +328,9 @@ impl SpaceHeatSystem {
 
     pub fn in_required_period(&self, timestep: Timestep) -> Option<bool> {
         match self {
-            SpaceHeatSystem::ElecStorage(elec_storage) => elec_storage.in_required_period(timestep),
+            SpaceHeatSystem::ElecStorage(elec_storage) => {
+                Some(elec_storage.in_required_period(timestep))
+            }
             SpaceHeatSystem::Instant(instant) => instant.in_required_period(timestep),
             SpaceHeatSystem::WarmAir(warm_air) => warm_air.in_required_period(timestep),
             SpaceHeatSystem::WetDistribution(emitters) => emitters.in_required_period(timestep),

@@ -1196,7 +1196,7 @@ impl StorageTank {
         // but providing a fallback value will change the e2e test results
         let temp_flow = match smart_hot_water_tank {
             None => self.temp_flow(heat_source, timestep)?,
-            Some(smart_hot_water_tank) => smart_hot_water_tank.temp_flow(timestep)?,
+            Some(smart_hot_water_tank) => smart_hot_water_tank.temp_flow(timestep),
         };
 
         // Input energy clamped to zero if within 1e-10 of zero
@@ -2263,9 +2263,7 @@ impl SmartHotWaterTank {
                 )?;
 
                 let default_temp_flow = self.storage_tank.temp_n.read()[heater_layer];
-                let temp_flow = self
-                    .temp_flow(simulation_time)?
-                    .unwrap_or(default_temp_flow);
+                let temp_flow = self.temp_flow(simulation_time).unwrap_or(default_temp_flow);
                 if self.storage_tank.heating_active[heat_source_name].load(Ordering::SeqCst) {
                     // upstream Python uses duck-typing/ polymorphism here, but we need to be more explicit
 
@@ -2491,11 +2489,8 @@ impl SmartHotWaterTank {
         Ok(())
     }
 
-    // Making this method return a Result as the corresponding method on StorageTank does, and in the original Python
-    // SmartHotWaterTank subclasses StorageTank. We're making the assumption here that .setpnt() will always return a
-    // `Some` value in normal functioning. If that isn't the case, we would need to address this differently.
-    fn temp_flow(&self, simtime: Timestep) -> anyhow::Result<Option<f64>> {
-        Ok(self.temp_setpnt_max.setpnt(simtime))
+    fn temp_flow(&self, simtime: Timestep) -> Option<f64> {
+        self.temp_setpnt_max.setpnt(simtime)
     }
 
     fn calc_state_of_charge(&self, t_h: &[f64], simtime: Timestep) -> anyhow::Result<f64> {

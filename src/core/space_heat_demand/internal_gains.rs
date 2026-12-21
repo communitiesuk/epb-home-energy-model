@@ -35,16 +35,10 @@ pub enum Gains {
 }
 
 impl Gains {
-    pub fn total_internal_gain_in_w(
-        &self,
-        zone_area: f64,
-        simtime: Timestep,
-    ) -> anyhow::Result<f64> {
+    pub fn total_internal_gain_in_w(&self, zone_area: f64, simtime: Timestep) -> f64 {
         match self {
-            Gains::Internal(internal) => Ok(internal.total_internal_gain_in_w(zone_area, simtime)),
-            Gains::Appliance(appliance) => {
-                Ok(appliance.total_internal_gain_in_w(zone_area, simtime))
-            }
+            Gains::Internal(internal) => internal.total_internal_gain_in_w(zone_area, simtime),
+            Gains::Appliance(appliance) => appliance.total_internal_gain_in_w(zone_area, simtime),
             Gains::Event(event_appliance_gains) => {
                 event_appliance_gains.total_internal_gain_in_w(zone_area, simtime)
             }
@@ -432,11 +426,7 @@ impl EventApplianceGains {
     }
 
     /// Return the total internal gain for the current timestep, in W
-    pub(crate) fn total_internal_gain_in_w(
-        &self,
-        zone_area: f64,
-        simtime: Timestep,
-    ) -> anyhow::Result<f64> {
+    pub(crate) fn total_internal_gain_in_w(&self, zone_area: f64, simtime: Timestep) -> f64 {
         // Forward electricity demand (in kWh) to relevant EnergySupply object
         let total_power_supplied = self.total_power_supply[simtime.index].load(Ordering::SeqCst);
         let total_power_supplied_zone = total_power_supplied * zone_area / self.total_floor_area;
@@ -446,7 +436,7 @@ impl EventApplianceGains {
         self.energy_supply_conn
             .demand_energy(total_energy_supplied_kwh, simtime.index);
 
-        Ok(total_power_supplied_zone * self.gains_fraction)
+        total_power_supplied_zone * self.gains_fraction
     }
 }
 
@@ -957,8 +947,7 @@ mod tests {
                 .map(|simtime| {
                     event_appliance_gains.total_internal_gain_in_w(total_floor_area, simtime)
                 })
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
+                .collect::<Vec<_>>();
             pretty_assertions::assert_eq!(
                 res,
                 vec![
@@ -1159,9 +1148,7 @@ mod tests {
 
             for iteration in simulation_time_iterator() {
                 assert_eq!(
-                    event_appliance_gains
-                        .total_internal_gain_in_w(zone_area, iteration)
-                        .unwrap(),
+                    event_appliance_gains.total_internal_gain_in_w(zone_area, iteration),
                     0.7
                 );
             }
@@ -1192,9 +1179,7 @@ mod tests {
             let expected = [0., 0., 0., 0., 0., 90., 90., 0., 0., 0., 0., 0.];
             for iteration in simulation_time_iterator() {
                 assert_eq!(
-                    event_appliance_gains
-                        .total_internal_gain_in_w(zone_area, iteration)
-                        .unwrap(),
+                    event_appliance_gains.total_internal_gain_in_w(zone_area, iteration),
                     expected[iteration.index]
                 );
             }
@@ -1230,9 +1215,7 @@ mod tests {
             let expected = [0., 0., 0., 0., 0., 45., 45., 0., 0., 0., 0., 0.];
             for iteration in simulation_time_iterator() {
                 assert_eq!(
-                    event_appliance_gains
-                        .total_internal_gain_in_w(zone_area, iteration)
-                        .unwrap(),
+                    event_appliance_gains.total_internal_gain_in_w(zone_area, iteration),
                     expected[iteration.index]
                 );
             }
@@ -1269,9 +1252,7 @@ mod tests {
             let expected = [0., 0., 0., 0., 0., 0., 0., 0., 90., 90., 0., 0.];
             for iteration in simulation_time_iterator() {
                 assert_eq!(
-                    event_appliance_gains
-                        .total_internal_gain_in_w(zone_area, iteration)
-                        .unwrap(),
+                    event_appliance_gains.total_internal_gain_in_w(zone_area, iteration),
                     expected[iteration.index]
                 );
             }
@@ -1303,9 +1284,7 @@ mod tests {
             let expected = [0., 0., 0., 0., 0., 90., 90., 45., 0., 0., 0., 0.];
             for iteration in simulation_time_iterator() {
                 assert_eq!(
-                    event_appliance_gains
-                        .total_internal_gain_in_w(zone_area, iteration)
-                        .unwrap(),
+                    event_appliance_gains.total_internal_gain_in_w(zone_area, iteration),
                     expected[iteration.index]
                 );
             }
@@ -1337,9 +1316,7 @@ mod tests {
             let expected = [0., 0., 0., 0., 45., 90., 45., 0., 0., 0., 0., 0.];
             for iteration in simulation_time_iterator() {
                 assert_eq!(
-                    event_appliance_gains
-                        .total_internal_gain_in_w(zone_area, iteration)
-                        .unwrap(),
+                    event_appliance_gains.total_internal_gain_in_w(zone_area, iteration),
                     expected[iteration.index]
                 );
             }
@@ -1378,9 +1355,7 @@ mod tests {
             let expected = [0., 0., 0., 0., 0., 90., 90., 90., 90., 0., 0., 0.];
             for iteration in simulation_time_iterator() {
                 assert_eq!(
-                    event_appliance_gains
-                        .total_internal_gain_in_w(zone_area, iteration)
-                        .unwrap(),
+                    event_appliance_gains.total_internal_gain_in_w(zone_area, iteration),
                     expected[iteration.index]
                 );
             }
@@ -1422,9 +1397,7 @@ mod tests {
             let expected = [0., 0., 0., 0., 0., 90., 180., 90., 0., 0., 0., 0.];
             for iteration in simulation_time_iterator() {
                 assert_eq!(
-                    event_appliance_gains
-                        .total_internal_gain_in_w(zone_area, iteration)
-                        .unwrap(),
+                    event_appliance_gains.total_internal_gain_in_w(zone_area, iteration),
                     expected[iteration.index]
                 );
             }
@@ -1466,9 +1439,7 @@ mod tests {
             let expected = [0., 0., 0., 0., 0., 90., 180., 180., 90., 0., 0., 0.];
             for iteration in simulation_time_iterator() {
                 assert_eq!(
-                    event_appliance_gains
-                        .total_internal_gain_in_w(zone_area, iteration)
-                        .unwrap(),
+                    event_appliance_gains.total_internal_gain_in_w(zone_area, iteration),
                     expected[iteration.index]
                 );
             }
@@ -1510,9 +1481,7 @@ mod tests {
             let expected = [0., 0., 0., 0., 0., 90., 90., 90., 90., 90., 90., 0.];
             for iteration in simulation_time_iterator() {
                 assert_eq!(
-                    event_appliance_gains
-                        .total_internal_gain_in_w(zone_area, iteration)
-                        .unwrap(),
+                    event_appliance_gains.total_internal_gain_in_w(zone_area, iteration),
                     expected[iteration.index]
                 );
             }
@@ -1552,9 +1521,7 @@ mod tests {
             let expected = [0., 0., 0., 0., 0., 90., 180., 90., 0., 0., 0., 0.];
             for iteration in simulation_time_iterator() {
                 assert_eq!(
-                    event_appliance_gains
-                        .total_internal_gain_in_w(zone_area, iteration)
-                        .unwrap(),
+                    event_appliance_gains.total_internal_gain_in_w(zone_area, iteration),
                     expected[iteration.index]
                 );
             }
@@ -1589,9 +1556,7 @@ mod tests {
             let expected = [0., 0., 0., 0., 0., 0., 0., 0., 10., 10., 10., 20.];
             for iteration in simulation_time_iterator() {
                 assert_eq!(
-                    event_appliance_gains
-                        .total_internal_gain_in_w(zone_area, iteration)
-                        .unwrap(),
+                    event_appliance_gains.total_internal_gain_in_w(zone_area, iteration),
                     expected[iteration.index]
                 );
             }
@@ -1634,9 +1599,7 @@ mod tests {
             let expected = [0., 0., 0., 0., 0., 90., 90., 90., 90., 0., 0., 0.];
             for iteration in simulation_time_iterator() {
                 assert_eq!(
-                    event_appliance_gains
-                        .total_internal_gain_in_w(zone_area, iteration)
-                        .unwrap(),
+                    event_appliance_gains.total_internal_gain_in_w(zone_area, iteration),
                     expected[iteration.index]
                 );
             }
@@ -1679,9 +1642,7 @@ mod tests {
             let expected = [0., 0., 0., 0., 0., 90., 90., 80., 80., 0., 0., 0.];
             for iteration in simulation_time_iterator() {
                 assert_eq!(
-                    event_appliance_gains
-                        .total_internal_gain_in_w(zone_area, iteration)
-                        .unwrap(),
+                    event_appliance_gains.total_internal_gain_in_w(zone_area, iteration),
                     expected[iteration.index]
                 );
             }
@@ -1724,9 +1685,7 @@ mod tests {
             let expected = [0., 0., 0., 0., 0., 80., 170., 90., 0., 0., 0., 0.];
             for iteration in simulation_time_iterator() {
                 assert_eq!(
-                    event_appliance_gains
-                        .total_internal_gain_in_w(zone_area, iteration)
-                        .unwrap(),
+                    event_appliance_gains.total_internal_gain_in_w(zone_area, iteration),
                     expected[iteration.index]
                 );
             }
@@ -1769,9 +1728,7 @@ mod tests {
             let expected = [0., 0., 0., 0., 0., 90., 170., 80., 0., 0., 0., 0.];
             for iteration in simulation_time_iterator() {
                 assert_eq!(
-                    event_appliance_gains
-                        .total_internal_gain_in_w(zone_area, iteration)
-                        .unwrap(),
+                    event_appliance_gains.total_internal_gain_in_w(zone_area, iteration),
                     expected[iteration.index]
                 );
             }
@@ -1815,9 +1772,7 @@ mod tests {
             let expected = [0., 0., 0., 0., 0., 90., 170., 80., 0., 0., 0., 0.];
             for iteration in simulation_time_iterator() {
                 assert_eq!(
-                    event_appliance_gains
-                        .total_internal_gain_in_w(zone_area, iteration)
-                        .unwrap(),
+                    event_appliance_gains.total_internal_gain_in_w(zone_area, iteration),
                     expected[iteration.index]
                 );
             }

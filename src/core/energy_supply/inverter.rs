@@ -101,14 +101,10 @@ impl Inverter {
     }
 
     /// Calculate energy from input power, apply efficiency, and supply to energy supply connection
-    pub(crate) fn produce_energy(
-        &self,
-        power_input: f64,
-        timestep_index: usize,
-    ) -> anyhow::Result<f64> {
+    pub(crate) fn produce_energy(&self, power_input: f64, timestep_index: usize) -> f64 {
         let energy_produced = self.calculate_energy_output(power_input);
         self.energy_supply_connection
             .supply_energy(energy_produced, timestep_index);
-        Ok(energy_produced)
+        energy_produced
     }
 }

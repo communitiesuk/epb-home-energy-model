@@ -1832,7 +1832,7 @@ impl Corpus {
             / self.total_floor_area;
 
         for internal_gains in self.internal_gains.values() {
-            gains_internal_zone += internal_gains.total_internal_gain_in_w(zone.area(), simtime)?;
+            gains_internal_zone += internal_gains.total_internal_gain_in_w(zone.area(), simtime);
         }
 
         // Add total gains from all ventilation ductwork (calculated previously)
@@ -1854,7 +1854,7 @@ impl Corpus {
         &self,
         z_name: &str,
         simtime: Timestep,
-    ) -> anyhow::Result<HeatCoolSystemsForZone> {
+    ) -> HeatCoolSystemsForZone {
         let SetpointsAndConvectiveFractions {
             temp_setpnt_heat: temp_setpnt_heat_system,
             temp_setpnt_cool: temp_setpnt_cool_system,
@@ -1864,7 +1864,7 @@ impl Corpus {
             &self.heat_system_name_for_zone[z_name],
             &self.cool_system_name_for_zone[z_name],
             simtime,
-        )?;
+        );
 
         // Sort heating and cooling systems by setpoint (highest first for
         // heating, lowest first for cooling)
@@ -1881,7 +1881,7 @@ impl Corpus {
             .map(|x| x.0.into())
             .collect();
 
-        Ok(HeatCoolSystemsForZone {
+        HeatCoolSystemsForZone {
             h_sorted_names: h_name_list_sorted,
             c_sorted_names: c_name_list_sorted,
             setpoints_and_convective_fractions: SetpointsAndConvectiveFractions {
@@ -1890,7 +1890,7 @@ impl Corpus {
                 frac_convective_heat: frac_convective_heat_system,
                 frac_convective_cool: frac_convective_cool_system,
             },
-        })
+        }
     }
 
     fn setpoints_and_convective_fractions(
@@ -1898,7 +1898,7 @@ impl Corpus {
         h_name_list: &[ArcStr],
         c_name_list: &[ArcStr],
         simtime: Timestep,
-    ) -> anyhow::Result<SetpointsAndConvectiveFractions> {
+    ) -> SetpointsAndConvectiveFractions {
         let mut frac_convective_heat: IndexMap<ArcStr, f64> = Default::default();
         let mut frac_convective_cool: IndexMap<ArcStr, f64> = Default::default();
         let mut temp_setpnt_heat: IndexMap<ArcStr, f64> = Default::default();
@@ -1944,12 +1944,12 @@ impl Corpus {
             }
         }
 
-        Ok(SetpointsAndConvectiveFractions {
+        SetpointsAndConvectiveFractions {
             temp_setpnt_heat,
             temp_setpnt_cool,
             frac_convective_heat,
             frac_convective_cool,
-        })
+        }
     }
 
     fn gains_heat_cool(
@@ -2248,7 +2248,7 @@ impl Corpus {
                         frac_convective_heat: frac_convective_heat_zone_system_current,
                         frac_convective_cool: frac_convective_cool_zone_system_current,
                     },
-            } = self.heat_cool_systems_for_zone(z_name, simtime)?;
+            } = self.heat_cool_systems_for_zone(z_name, simtime);
 
             h_name_list_sorted_zone.insert(z_name.into(), h_name_list_sorted_zone_current);
             c_name_list_sorted_zone.insert(z_name.into(), c_name_list_sorted_zone_current);
@@ -2730,7 +2730,7 @@ impl Corpus {
         hc_name_list_sorted: &[ArcStr],
         space_heat_cool_systems: SpaceHeatCoolSystems,
         simtime: Timestep,
-    ) -> anyhow::Result<Option<ArcStr>> {
+    ) -> Option<ArcStr> {
         let mut hc_name_highest_req = Default::default();
         for hc_name in hc_name_list_sorted {
             if !hc_name.is_empty()
@@ -2743,7 +2743,7 @@ impl Corpus {
             }
         }
 
-        Ok(hc_name_highest_req)
+        hc_name_highest_req
     }
 
     /// Calculate how much space heating / cooling demand is unmet.
@@ -2793,12 +2793,12 @@ impl Corpus {
             h_name_list_sorted,
             SpaceHeatCoolSystems::Heat(&self.space_heat_systems),
             timestep,
-        )?;
+        );
         let c_name_highest_req = self.highest_priority_required_system(
             c_name_list_sorted,
             SpaceHeatCoolSystems::Cool(&self.space_cool_systems),
             timestep,
-        )?;
+        );
 
         // If no heating or cooling system is in its required period, no demand
         // can be unmet
@@ -5220,7 +5220,11 @@ impl WetHeatSource {
             WetHeatSource::HeatPump(heat_pump) => heat_pump.lock().timestep_end(simtime.index),
             WetHeatSource::Boiler(boiler) => boiler.write().timestep_end(simtime),
             WetHeatSource::DirectElectricBoiler(boiler) => boiler.write().timestep_end(simtime),
-            WetHeatSource::Hiu(heat_network) => heat_network.lock().timestep_end(simtime.index),
+            WetHeatSource::Hiu(heat_network) => {
+                heat_network.lock().timestep_end(simtime.index);
+
+                Ok(())
+            }
             WetHeatSource::HeatBattery(heat_battery) => heat_battery.timestep_end(simtime),
         }
     }
