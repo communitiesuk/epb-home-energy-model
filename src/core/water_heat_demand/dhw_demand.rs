@@ -553,7 +553,7 @@ impl DomesticHotWaterDemand {
                 let cold_water_temperature = if let Some(hw_demand_i) = hw_demand_i {
                     *hw_demand_volume.get_mut(&hot_water_source_name).unwrap() += hw_demand_i;
                     let list_temperature_volume = cold_water_source
-                        .get_temp_cold_water(hw_demand_target_i - hw_demand_i, simtime)?;
+                        .get_temp_cold_water(hw_demand_target_i - hw_demand_i, simtime);
                     let sum_t_by_v = list_temperature_volume
                         .iter()
                         .map(|(t, v)| t * v)
@@ -566,7 +566,7 @@ impl DomesticHotWaterDemand {
                     sum_t_by_v / sum_v
                 } else {
                     let list_temperature_volume =
-                        cold_water_source.get_temp_cold_water(hw_demand_target_i, simtime)?;
+                        cold_water_source.get_temp_cold_water(hw_demand_target_i, simtime);
                     let sum_t_by_v = list_temperature_volume
                         .iter()
                         .map(|(t, v)| t * v)

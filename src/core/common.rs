@@ -70,7 +70,7 @@ impl WaterSupplyBehaviour for WaterSupply {
     ) -> anyhow::Result<Vec<(f64, f64)>> {
         match self {
             WaterSupply::ColdWaterSource(cold_water_source) => {
-                cold_water_source.get_temp_cold_water(volume_needed, simtime)
+                Ok(cold_water_source.get_temp_cold_water(volume_needed, simtime))
             }
             WaterSupply::Wwhrs(wwhrs) => wwhrs.lock().get_temp_cold_water(volume_needed, simtime),
             WaterSupply::Preheated(storage_tank) => match storage_tank {
@@ -99,7 +99,7 @@ impl WaterSupplyBehaviour for WaterSupply {
     ) -> anyhow::Result<Vec<(f64, f64)>> {
         match self {
             WaterSupply::ColdWaterSource(cold_water_source) => {
-                cold_water_source.draw_off_water(volume_needed, simtime)
+                Ok(cold_water_source.draw_off_water(volume_needed, simtime))
             }
             WaterSupply::Wwhrs(wwhrs) => wwhrs.lock().draw_off_water(volume_needed, simtime),
             WaterSupply::Preheated(storage_tank) => match storage_tank {

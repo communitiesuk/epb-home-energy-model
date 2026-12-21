@@ -50,7 +50,7 @@ impl OtherHotWater {
         if let Some(volume_hot_water) = volume_hot_water {
             let volume_cold_water = volume_warm_water - volume_hot_water;
             self.cold_water_source
-                .draw_off_water(volume_cold_water, simtime)?;
+                .draw_off_water(volume_cold_water, simtime);
         }
 
         Ok((volume_hot_water, volume_warm_water, total_demand_duration))

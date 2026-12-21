@@ -158,7 +158,7 @@ pub fn water_demand_to_kwh(
 /// * `Err(anyhow::Error)` - If an error occurs during the calculation.
 pub(crate) fn volume_hot_water_required<
     T: Fn(f64) -> anyhow::Result<f64>,
-    U: Fn(f64, Timestep) -> anyhow::Result<Vec<(f64, f64)>>,
+    U: Fn(f64, Timestep) -> Vec<(f64, f64)>,
 >(
     volume_warm_water: f64,
     temperature_target: f64,
@@ -167,8 +167,7 @@ pub(crate) fn volume_hot_water_required<
     simtime: Timestep,
 ) -> anyhow::Result<Option<f64>> {
     let mut temperature_hot_water = func_temperature_hot_water(volume_warm_water * 0.5)?;
-    let mut list_temperature_volume =
-        func_temperature_cold_water(volume_warm_water * 0.5, simtime)?;
+    let mut list_temperature_volume = func_temperature_cold_water(volume_warm_water * 0.5, simtime);
     let mut temperature_cold_water = list_temperature_volume
         .iter()
         .map(|(t, v)| t * v)
@@ -213,7 +212,7 @@ pub(crate) fn volume_hot_water_required<
         temperature_hot_water = func_temperature_hot_water(volume_hot_water)?;
         let _ = std::mem::replace(
             &mut list_temperature_volume,
-            func_temperature_cold_water(volume_cold_water, simtime)?,
+            func_temperature_cold_water(volume_cold_water, simtime),
         );
         temperature_cold_water = list_temperature_volume
             .iter()

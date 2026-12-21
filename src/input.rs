@@ -6092,12 +6092,15 @@ pub struct WasteWaterHeatRecoveryDetails {
     pub system_c_efficiency_factor: f64,
 }
 
+pub(crate) const DEFAULT_SYSTEM_B_EFFICIENCY_FACTOR: f64 = 0.81;
+pub(crate) const DEFAULT_SYSTEM_C_EFFICIENCY_FACTOR: f64 = 0.88;
+
 const fn default_system_b_efficiency_factor() -> f64 {
-    0.81
+    DEFAULT_SYSTEM_B_EFFICIENCY_FACTOR
 }
 
 const fn default_system_c_efficiency_factor() -> f64 {
-    0.88
+    DEFAULT_SYSTEM_C_EFFICIENCY_FACTOR
 }
 
 fn validate_at_least_one_efficiency_set(

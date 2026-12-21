@@ -128,7 +128,7 @@ impl MixerShower {
                 volume_cold_water,
                 temperature_hot_water,
                 simtime,
-            )?;
+            );
             let wwhrs_cyl_feed_temperature = wwhrs_result.t_cyl_feed;
             volume_hot_water = wwhrs_result.flowrate_hot * total_shower_duration;
 
@@ -181,7 +181,7 @@ impl MixerShower {
             _ => {
                 // System C or no WWHRS: shower's cold feed comes from mains
                 self.cold_water_source
-                    .draw_off_water(volume_cold_water, simtime)?;
+                    .draw_off_water(volume_cold_water, simtime);
             }
         }
 
@@ -242,7 +242,7 @@ impl InstantElectricShower {
         ) {
             let list_temperature_volume = self
                 .cold_water_source
-                .get_temp_cold_water(volume_warm_water, simtime)?;
+                .get_temp_cold_water(volume_warm_water, simtime);
             let temperature_cold = list_temperature_volume
                 .iter()
                 .map(|(t, v)| t * v)

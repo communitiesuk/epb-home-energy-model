@@ -1,8 +1,11 @@
 use crate::core::simulation_time::Timestep;
-use crate::input::WwhrsConfiguration as WwhrsConfigurationInput;
+use crate::input::{
+    WwhrsConfiguration as WwhrsConfigurationInput, DEFAULT_SYSTEM_B_EFFICIENCY_FACTOR,
+    DEFAULT_SYSTEM_C_EFFICIENCY_FACTOR,
+};
 use crate::{core::water_heat_demand::cold_water_source::ColdWaterSource, statistics::np_interp};
 use accurate::{sum::Sum2, traits::*};
-use anyhow::{anyhow, bail};
+use anyhow::bail;
 use approx::relative_eq;
 use atomic_float::AtomicF64;
 use std::sync::atomic::Ordering;
@@ -51,10 +54,10 @@ pub struct WwhrsInstantaneous {
     system_a_utilisation_factor: Option<f64>,
     system_b_efficiencies: Option<Vec<f64>>,
     system_b_utilisation_factor: Option<f64>,
-    system_b_efficiency_factor: Option<f64>,
+    system_b_efficiency_factor: f64,
     system_c_efficiencies: Option<Vec<f64>>,
     system_c_utilisation_factor: Option<f64>,
-    system_c_efficiency_factor: Option<f64>,
+    system_c_efficiency_factor: f64,
     preheated_temperature: AtomicF64, // using NaN to represent None here
     preheated_volume_remaining: AtomicF64,
     last_used_time: Option<f64>,
@@ -64,6 +67,10 @@ pub(crate) struct PerformanceCalculationResult {
     pub(crate) t_cyl_feed: f64,
     pub(crate) flowrate_hot: f64,
 }
+
+// specify default values for systems B and C efficiency factors - this is not implemented like this
+// in the upstream, but we don't want it to be possible to have empty values for these
+// at simulation time
 
 impl WwhrsInstantaneous {
     /// Iitialize the WWHRS with efficiency data for all system types.
@@ -92,6 +99,11 @@ impl WwhrsInstantaneous {
         system_b_efficiency_factor: Option<f64>,
         system_c_efficiency_factor: Option<f64>,
     ) -> anyhow::Result<Self> {
+        let system_b_efficiency_factor =
+            system_b_efficiency_factor.unwrap_or(DEFAULT_SYSTEM_B_EFFICIENCY_FACTOR);
+        let system_c_efficiency_factor =
+            system_c_efficiency_factor.unwrap_or(DEFAULT_SYSTEM_C_EFFICIENCY_FACTOR);
+
         let last_used_time = None; // Future expansion - track last use time
         Ok(Self {
             cold_water_source,
@@ -203,7 +215,7 @@ impl WwhrsInstantaneous {
         volume_cold_water: f64,
         temp_hot: f64,
         timestep: Timestep,
-    ) -> anyhow::Result<PerformanceCalculationResult> {
+    ) -> PerformanceCalculationResult {
         match system_type {
             WwhrsConfiguration::AShowerAndWaterHeatingSystem => self.calculate_system_a(
                 temp_target,
@@ -237,14 +249,16 @@ impl WwhrsInstantaneous {
         volume_cold_water: f64,
         temp_hot: f64,
         timestep: Timestep,
-    ) -> anyhow::Result<PerformanceCalculationResult> {
-        if self.system_a_utilisation_factor.is_none() {
-            bail!("system_a_utilisation_factor is required for System A calculation");
-        }
+    ) -> PerformanceCalculationResult {
+        // keeping as an unwrap/expect for now - hopefully 1.0.0a11 will catch this condition prior
+        // to building the model as we do not expect this to be possible in production version
+        let system_a_utilisation_factor = self
+            .system_a_utilisation_factor
+            .expect("system_a_utilisation_factor is required for System A calculation");
 
         let list_temp_vol = self
             .cold_water_source
-            .get_temp_cold_water(volume_cold_water, timestep)?;
+            .get_temp_cold_water(volume_cold_water, timestep);
         let temp_main = list_temp_vol
             .clone()
             .into_iter()
@@ -259,8 +273,8 @@ impl WwhrsInstantaneous {
         let efficiency = self.get_efficiency_from_flowrate(
             flowrate_waste_water,
             WwhrsConfiguration::AShowerAndWaterHeatingSystem,
-        )? / 100.;
-        let eta_uf = efficiency * self.system_a_utilisation_factor.unwrap();
+        ) / 100.;
+        let eta_uf = efficiency * system_a_utilisation_factor;
 
         // Calculate drain temperature
         let temp_drain = temp_target - DELTA_T_SHOWER;
@@ -277,10 +291,10 @@ impl WwhrsInstantaneous {
         };
 
         // For System A, both shower and cylinder are fed with pre-heated water
-        Ok(PerformanceCalculationResult {
+        PerformanceCalculationResult {
             t_cyl_feed: temp_pre,
             flowrate_hot,
-        })
+        }
     }
 
     fn calculate_system_b(
@@ -290,10 +304,10 @@ impl WwhrsInstantaneous {
         volume_cold_water: f64,
         temp_hot: f64,
         timestep: Timestep,
-    ) -> anyhow::Result<PerformanceCalculationResult> {
+    ) -> PerformanceCalculationResult {
         let list_temp_vol = self
             .cold_water_source
-            .get_temp_cold_water(volume_cold_water, timestep)?;
+            .get_temp_cold_water(volume_cold_water, timestep);
         let temp_main = list_temp_vol
             .clone()
             .into_iter()
@@ -308,33 +322,29 @@ impl WwhrsInstantaneous {
         let eta_uf = match self.system_b_efficiencies {
             Some(_) => {
                 // Approach 1: Pre-corrected System B data
-                if self.system_b_utilisation_factor.is_none() {
-                    bail!(
-                        "system_b_utilisation_factor is required when using system_b_efficiencies"
-                    );
-                }
+
+                let system_b_utilisation_factor = self.system_b_utilisation_factor.expect(
+                    "system_b_utilisation_factor is required when using system_b_efficiencies",
+                ); // it should be that 1.0.0a10 can put in explicit validation earlier, but we do not expect to encounter this case at runtime in final production
 
                 let efficiency_adjusted = self.get_efficiency_from_flowrate(
                     flowrate_waste_water,
                     WwhrsConfiguration::BShower,
-                )? / 100.0;
-                efficiency_adjusted * self.system_b_utilisation_factor.unwrap()
+                ) / 100.0;
+                efficiency_adjusted * system_b_utilisation_factor
             }
             None => {
                 // Approach 2: Convert from System A data
-                if self.system_b_utilisation_factor.is_none()
-                    || self.system_b_efficiency_factor.is_none()
-                {
-                    bail!("Both system_b_utilisation_factor and system_b_efficiency_factor are required when converting from System A data");
-                }
+                let system_b_utilisation_factor = self.system_b_utilisation_factor.expect(
+                    "system_b_utilisation_factor is required when converting from System A data",
+                );
 
                 let base_efficiency = self.get_efficiency_from_flowrate(
                     flowrate_waste_water,
                     WwhrsConfiguration::AShowerAndWaterHeatingSystem,
-                )? / 100.0;
-                let efficiency_adjusted =
-                    base_efficiency * self.system_b_efficiency_factor.unwrap();
-                efficiency_adjusted * self.system_b_utilisation_factor.unwrap()
+                ) / 100.0;
+                let efficiency_adjusted = base_efficiency * self.system_b_efficiency_factor;
+                efficiency_adjusted * system_b_utilisation_factor
             }
         };
 
@@ -358,10 +368,10 @@ impl WwhrsInstantaneous {
             flowrate_waste_water * (temp_target - temp_pre) / (temp_hot - temp_pre)
         };
 
-        Ok(PerformanceCalculationResult {
+        PerformanceCalculationResult {
             t_cyl_feed: temp_main,
             flowrate_hot,
-        })
+        }
     }
 
     fn calculate_system_c(
@@ -371,10 +381,10 @@ impl WwhrsInstantaneous {
         volume_cold_water: f64,
         temp_hot: f64,
         timestep: Timestep,
-    ) -> anyhow::Result<PerformanceCalculationResult> {
+    ) -> PerformanceCalculationResult {
         let list_temp_vol = self
             .cold_water_source
-            .get_temp_cold_water(volume_cold_water, timestep)?;
+            .get_temp_cold_water(volume_cold_water, timestep);
         let temp_main = list_temp_vol
             .clone()
             .into_iter()
@@ -385,35 +395,27 @@ impl WwhrsInstantaneous {
                 .map(|(_, v)| v)
                 .sum_with_accumulator::<Sum2<_>>();
 
+        let system_c_utilisation_factor = self
+            .system_c_utilisation_factor
+            .expect("system_c_utilisation_factor is required when using system_c_efficiencies");
+
         let eta_uf = match self.system_c_efficiencies {
             Some(_) => {
                 // Approach 1: Pre-corrected System C data
-                if self.system_c_utilisation_factor.is_none() {
-                    bail!(
-                        "system_c_utilisation_factor is required when using system_c_efficiencies"
-                    )
-                }
-
                 let efficiency_adjusted = self.get_efficiency_from_flowrate(
                     flowrate_waste_water,
                     WwhrsConfiguration::CWaterHeatingSystem,
-                )? / 100.0;
-                efficiency_adjusted * self.system_c_utilisation_factor.unwrap()
+                ) / 100.0;
+                efficiency_adjusted * system_c_utilisation_factor
             }
             None => {
                 // Approach 2: Convert from System A data
-                if self.system_c_utilisation_factor.is_none()
-                    || self.system_c_efficiency_factor.is_none()
-                {
-                    bail!("Both system_c_utilisation_factor and system_c_efficiency_factor are required when converting from System A data")
-                }
                 let base_efficiency = self.get_efficiency_from_flowrate(
                     flowrate_waste_water,
                     WwhrsConfiguration::AShowerAndWaterHeatingSystem,
-                )? / 100.0;
-                let efficiency_adjusted =
-                    base_efficiency * self.system_c_efficiency_factor.unwrap();
-                efficiency_adjusted * self.system_c_utilisation_factor.unwrap()
+                ) / 100.0;
+                let efficiency_adjusted = base_efficiency * self.system_c_efficiency_factor;
+                efficiency_adjusted * system_c_utilisation_factor
             }
         };
 
@@ -438,33 +440,30 @@ impl WwhrsInstantaneous {
                 flowrate_waste_water * (temp_target - temp_main) / (temp_hot - temp_main)
             };
 
-        Ok(PerformanceCalculationResult {
+        PerformanceCalculationResult {
             t_cyl_feed: temp_pre,
             flowrate_hot,
-        })
+        }
     }
 
     /// Get the interpolated efficiency from the flowrate for specified system type.
-    fn get_efficiency_from_flowrate(
-        &self,
-        flowrate: f64,
-        system_type: WwhrsConfiguration,
-    ) -> anyhow::Result<f64> {
-        let efficiencies = match system_type {
-            WwhrsConfiguration::AShowerAndWaterHeatingSystem => {
-                self.system_a_efficiencies.clone().ok_or(anyhow!(
-                    "System A efficiencies not available - no system_a_efficiencies provided"
-                ))?
-            }
-            WwhrsConfiguration::BShower => self.system_b_efficiencies.clone().ok_or(anyhow!(
-                "System B efficiencies not available - no system_b_efficiencies provided"
-            ))?,
-            WwhrsConfiguration::CWaterHeatingSystem => self.system_c_efficiencies.clone().ok_or(
-                anyhow!("System C efficiencies not available - no system_c_efficiencies provided"),
-            )?,
+    fn get_efficiency_from_flowrate(&self, flowrate: f64, system_type: WwhrsConfiguration) -> f64 {
+        let efficiencies: &[f64] = match system_type {
+            WwhrsConfiguration::AShowerAndWaterHeatingSystem => self
+                .system_a_efficiencies
+                .as_ref()
+                .expect("System A efficiencies not available - no system_a_efficiencies provided"),
+            WwhrsConfiguration::BShower => self
+                .system_b_efficiencies
+                .as_ref()
+                .expect("System B efficiencies not available - no system_b_efficiencies provided"),
+            WwhrsConfiguration::CWaterHeatingSystem => self
+                .system_c_efficiencies
+                .as_ref()
+                .expect("System C efficiencies not available - no system_c_efficiencies provided"),
         };
 
-        let efficiency = if flowrate <= self.flow_rates[0]
+        if flowrate <= self.flow_rates[0]
             || relative_eq!(flowrate, 0., max_relative = 1e-9, epsilon = 0.0)
         {
             efficiencies[0]
@@ -478,10 +477,8 @@ impl WwhrsInstantaneous {
         {
             efficiencies[self.flow_rates.len() - 1]
         } else {
-            np_interp(flowrate, &self.flow_rates, &efficiencies)
-        };
-
-        Ok(efficiency)
+            np_interp(flowrate, &self.flow_rates, efficiencies)
+        }
     }
 
     /// Get the temperature of cold water, accounting for pre-heated availability.
@@ -520,13 +517,13 @@ impl WwhrsInstantaneous {
             if remaining > 0. {
                 result.extend(
                     self.cold_water_source
-                        .get_temp_cold_water(remaining, simtime)?,
+                        .get_temp_cold_water(remaining, simtime),
                 );
             }
         } else {
             result.extend(
                 self.cold_water_source
-                    .get_temp_cold_water(volume_needed, simtime)?,
+                    .get_temp_cold_water(volume_needed, simtime),
             );
         }
 
@@ -569,12 +566,12 @@ impl WwhrsInstantaneous {
             // Remainder from mains
             let remaining = volume_needed - preheated_to_use;
             if remaining > 0. {
-                result.extend(self.cold_water_source.draw_off_water(remaining, simtime)?);
+                result.extend(self.cold_water_source.draw_off_water(remaining, simtime));
             }
         } else {
             result.extend(
                 self.cold_water_source
-                    .draw_off_water(volume_needed, simtime)?,
+                    .draw_off_water(volume_needed, simtime),
             );
         }
 
@@ -597,6 +594,7 @@ mod tests {
     use super::*;
     use crate::core::simulation_time::SimulationTime;
     use rstest::*;
+    use std::panic;
 
     #[fixture]
     fn simulation_time() -> SimulationTime {
@@ -653,25 +651,21 @@ mod tests {
 
         assert_eq!(
             wwhrs
-                .get_efficiency_from_flowrate(5., WwhrsConfiguration::AShowerAndWaterHeatingSystem)
-                .unwrap(),
+                .get_efficiency_from_flowrate(5., WwhrsConfiguration::AShowerAndWaterHeatingSystem),
             44.8
         );
         assert_eq!(
-            wwhrs
-                .get_efficiency_from_flowrate(5., WwhrsConfiguration::BShower)
-                .unwrap(),
+            wwhrs.get_efficiency_from_flowrate(5., WwhrsConfiguration::BShower),
             36.3
         );
         assert_eq!(
-            wwhrs
-                .get_efficiency_from_flowrate(5., WwhrsConfiguration::CWaterHeatingSystem)
-                .unwrap(),
+            wwhrs.get_efficiency_from_flowrate(5., WwhrsConfiguration::CWaterHeatingSystem),
             38.9
         );
     }
 
     #[rstest]
+    #[should_panic]
     fn test_system_a_missing_utilisation_factor(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
@@ -692,20 +686,19 @@ mod tests {
         )
         .unwrap();
 
-        assert!(wwhrs
-            .calculate_performance(
-                WwhrsConfiguration::AShowerAndWaterHeatingSystem,
-                35.,
-                8.,
-                8.,
-                55.,
-                simulation_time.iter().current_iteration()
-            )
-            .is_err());
+        wwhrs.calculate_performance(
+            WwhrsConfiguration::AShowerAndWaterHeatingSystem,
+            35.,
+            8.,
+            8.,
+            55.,
+            simulation_time.iter().current_iteration(),
+        );
     }
 
     /// Test that requesting System A efficiency raises error when system_a_efficiencies is None
     #[rstest]
+    #[should_panic]
     fn test_get_efficiency_system_a_when_none(
         flow_rates: Vec<f64>,
         cold_water_source: Arc<ColdWaterSource>,
@@ -724,13 +717,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(wwhrs
-            .get_efficiency_from_flowrate(8.0, WwhrsConfiguration::AShowerAndWaterHeatingSystem)
-            .is_err_and(|e| {
-                e.to_string().contains(
-                    "System A efficiencies not available - no system_a_efficiencies provided",
-                )
-            }));
+        wwhrs.get_efficiency_from_flowrate(8.0, WwhrsConfiguration::AShowerAndWaterHeatingSystem);
     }
 
     //     def test_get_efficiency_system_a_when_none(self):
@@ -751,6 +738,7 @@ mod tests {
     //         )
 
     #[rstest]
+    #[should_panic]
     fn test_system_b_conversion_missing_parameters(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
@@ -771,19 +759,18 @@ mod tests {
         )
         .unwrap();
 
-        assert!(wwhrs
-            .calculate_performance(
-                WwhrsConfiguration::BShower,
-                35.,
-                8.,
-                8.,
-                55.,
-                simulation_time.iter().current_iteration()
-            )
-            .is_err());
+        wwhrs.calculate_performance(
+            WwhrsConfiguration::BShower,
+            35.,
+            8.,
+            8.,
+            55.,
+            simulation_time.iter().current_iteration(),
+        );
     }
 
     #[rstest]
+    #[should_panic]
     fn test_system_b_pre_corrected_missing_utilisation_factor(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
@@ -804,19 +791,18 @@ mod tests {
         )
         .unwrap();
 
-        assert!(wwhrs
-            .calculate_performance(
-                WwhrsConfiguration::BShower,
-                35.,
-                8.,
-                8.,
-                55.,
-                simulation_time.iter().current_iteration()
-            )
-            .is_err());
+        wwhrs.calculate_performance(
+            WwhrsConfiguration::BShower,
+            35.,
+            8.,
+            8.,
+            55.,
+            simulation_time.iter().current_iteration(),
+        );
     }
 
     #[rstest]
+    #[should_panic]
     fn test_system_b_conversion_missing_utilisation_factor_only(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
@@ -837,19 +823,18 @@ mod tests {
         )
         .unwrap();
 
-        assert!(wwhrs
-            .calculate_performance(
-                WwhrsConfiguration::BShower,
-                35.,
-                8.,
-                8.,
-                55.,
-                simulation_time.iter().current_iteration()
-            )
-            .is_err());
+        wwhrs.calculate_performance(
+            WwhrsConfiguration::BShower,
+            35.,
+            8.,
+            8.,
+            55.,
+            simulation_time.iter().current_iteration(),
+        );
     }
 
     #[rstest]
+    #[should_panic]
     fn test_system_c_conversion_missing_utilisation_factor_only(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
@@ -870,19 +855,18 @@ mod tests {
         )
         .unwrap();
 
-        assert!(wwhrs
-            .calculate_performance(
-                WwhrsConfiguration::CWaterHeatingSystem,
-                35.,
-                8.,
-                8.,
-                55.,
-                simulation_time.iter().current_iteration()
-            )
-            .is_err());
+        wwhrs.calculate_performance(
+            WwhrsConfiguration::CWaterHeatingSystem,
+            35.,
+            8.,
+            8.,
+            55.,
+            simulation_time.iter().current_iteration(),
+        );
     }
 
     #[rstest]
+    #[should_panic]
     fn test_system_c_pre_corrected_missing_utilisation_factor(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
@@ -903,16 +887,14 @@ mod tests {
         )
         .unwrap();
 
-        assert!(wwhrs
-            .calculate_performance(
-                WwhrsConfiguration::CWaterHeatingSystem,
-                35.,
-                8.,
-                8.,
-                55.,
-                simulation_time.iter().current_iteration()
-            )
-            .is_err());
+        wwhrs.calculate_performance(
+            WwhrsConfiguration::CWaterHeatingSystem,
+            35.,
+            8.,
+            8.,
+            55.,
+            simulation_time.iter().current_iteration(),
+        );
     }
 
     #[rstest]
@@ -939,18 +921,19 @@ mod tests {
         // System A should work
         assert_eq!(
             wwhrs
-                .get_efficiency_from_flowrate(5., WwhrsConfiguration::AShowerAndWaterHeatingSystem)
-                .unwrap(),
+                .get_efficiency_from_flowrate(5., WwhrsConfiguration::AShowerAndWaterHeatingSystem),
             44.8
         );
 
         // Systems B and C should raise errors when no efficiencies provided
-        assert!(wwhrs
-            .get_efficiency_from_flowrate(5., WwhrsConfiguration::BShower)
-            .is_err());
-        assert!(wwhrs
-            .get_efficiency_from_flowrate(5., WwhrsConfiguration::CWaterHeatingSystem)
-            .is_err());
+        assert!(panic::catch_unwind(panic::AssertUnwindSafe(
+            || wwhrs.get_efficiency_from_flowrate(5., WwhrsConfiguration::BShower)
+        ))
+        .is_err());
+        assert!(panic::catch_unwind(panic::AssertUnwindSafe(
+            || wwhrs.get_efficiency_from_flowrate(5., WwhrsConfiguration::CWaterHeatingSystem)
+        ))
+        .is_err());
     }
 
     #[rstest]
@@ -975,16 +958,14 @@ mod tests {
         )
         .unwrap();
 
-        let result = wwhrs
-            .calculate_performance(
-                WwhrsConfiguration::AShowerAndWaterHeatingSystem,
-                35.,
-                8.,
-                8.,
-                55.,
-                simulation_time.iter().current_iteration(),
-            )
-            .unwrap();
+        let result = wwhrs.calculate_performance(
+            WwhrsConfiguration::AShowerAndWaterHeatingSystem,
+            35.,
+            8.,
+            8.,
+            55.,
+            simulation_time.iter().current_iteration(),
+        );
 
         // For System A, cylinder is not fed pre-heated water
         assert_eq!(result.t_cyl_feed, 20.1038); // Same as cold water
@@ -1012,16 +993,14 @@ mod tests {
         )
         .unwrap();
 
-        let result = wwhrs
-            .calculate_performance(
-                WwhrsConfiguration::BShower,
-                35.,
-                8.,
-                8.,
-                55.,
-                simulation_time.iter().current_iteration(),
-            )
-            .unwrap();
+        let result = wwhrs.calculate_performance(
+            WwhrsConfiguration::BShower,
+            35.,
+            8.,
+            8.,
+            55.,
+            simulation_time.iter().current_iteration(),
+        );
 
         // For System B, both shower and cylinder get pre-heated water
         assert_eq!(result.t_cyl_feed, 17.); // Same as cold water
@@ -1050,16 +1029,14 @@ mod tests {
         )
         .unwrap();
 
-        let result = wwhrs
-            .calculate_performance(
-                WwhrsConfiguration::BShower,
-                35.,
-                8.,
-                8.,
-                35.,
-                simulation_time.iter().current_iteration(),
-            )
-            .unwrap();
+        let result = wwhrs.calculate_performance(
+            WwhrsConfiguration::BShower,
+            35.,
+            8.,
+            8.,
+            35.,
+            simulation_time.iter().current_iteration(),
+        );
 
         assert_eq!(result.flowrate_hot, 8.); // Equal to flowrate_waste_water
     }
@@ -1086,16 +1063,14 @@ mod tests {
         )
         .unwrap();
 
-        let result = wwhrs
-            .calculate_performance(
-                WwhrsConfiguration::CWaterHeatingSystem,
-                35.,
-                8.,
-                8.,
-                55.,
-                simulation_time.iter().current_iteration(),
-            )
-            .unwrap();
+        let result = wwhrs.calculate_performance(
+            WwhrsConfiguration::CWaterHeatingSystem,
+            35.,
+            8.,
+            8.,
+            55.,
+            simulation_time.iter().current_iteration(),
+        );
 
         // For System C, only cylinder gets pre-heated water
         assert_eq!(result.t_cyl_feed, 22.601422933333335);
@@ -1127,16 +1102,14 @@ mod tests {
         )
         .unwrap();
 
-        let result = wwhrs
-            .calculate_performance(
-                WwhrsConfiguration::CWaterHeatingSystem,
-                35.,
-                8.,
-                8.,
-                55.,
-                timestep,
-            )
-            .unwrap();
+        let result = wwhrs.calculate_performance(
+            WwhrsConfiguration::CWaterHeatingSystem,
+            35.,
+            8.,
+            8.,
+            55.,
+            timestep,
+        );
 
         // Should return temp_main when division by zero would occur
         assert_eq!(result.t_cyl_feed, 35.); // Equal to flowrate_waste_water
@@ -1165,44 +1138,41 @@ mod tests {
 
         // Test exact match
         assert_eq!(
-            wwhrs
-                .get_efficiency_from_flowrate(5.0, WwhrsConfiguration::AShowerAndWaterHeatingSystem)
-                .unwrap(),
+            wwhrs.get_efficiency_from_flowrate(
+                5.0,
+                WwhrsConfiguration::AShowerAndWaterHeatingSystem
+            ),
             44.8
         );
         assert_eq!(
-            wwhrs
-                .get_efficiency_from_flowrate(
-                    13.0,
-                    WwhrsConfiguration::AShowerAndWaterHeatingSystem
-                )
-                .unwrap(),
+            wwhrs.get_efficiency_from_flowrate(
+                13.0,
+                WwhrsConfiguration::AShowerAndWaterHeatingSystem
+            ),
             28.6
         );
 
         // Test interpolation
         let efficiency_8 = wwhrs
-            .get_efficiency_from_flowrate(8.0, WwhrsConfiguration::AShowerAndWaterHeatingSystem)
-            .unwrap();
+            .get_efficiency_from_flowrate(8.0, WwhrsConfiguration::AShowerAndWaterHeatingSystem);
         assert!(efficiency_8 > 34.8); // > efficiency at 9
         assert!(efficiency_8 < 39.1); // < efficiency at 7
 
         // Test below minimum
         assert_eq!(
-            wwhrs
-                .get_efficiency_from_flowrate(3.0, WwhrsConfiguration::AShowerAndWaterHeatingSystem)
-                .unwrap(),
+            wwhrs.get_efficiency_from_flowrate(
+                3.0,
+                WwhrsConfiguration::AShowerAndWaterHeatingSystem
+            ),
             44.8
         );
 
         // Test above maximum
         assert_eq!(
-            wwhrs
-                .get_efficiency_from_flowrate(
-                    15.0,
-                    WwhrsConfiguration::AShowerAndWaterHeatingSystem
-                )
-                .unwrap(),
+            wwhrs.get_efficiency_from_flowrate(
+                15.0,
+                WwhrsConfiguration::AShowerAndWaterHeatingSystem
+            ),
             28.6
         );
     }
@@ -1233,21 +1203,18 @@ mod tests {
 
         // Test all systems
         assert_eq!(
-            wwhrs
-                .get_efficiency_from_flowrate(5.0, WwhrsConfiguration::AShowerAndWaterHeatingSystem)
-                .unwrap(),
+            wwhrs.get_efficiency_from_flowrate(
+                5.0,
+                WwhrsConfiguration::AShowerAndWaterHeatingSystem
+            ),
             44.8
         );
         assert_eq!(
-            wwhrs
-                .get_efficiency_from_flowrate(5.0, WwhrsConfiguration::BShower)
-                .unwrap(),
+            wwhrs.get_efficiency_from_flowrate(5.0, WwhrsConfiguration::BShower),
             36.3
         );
         assert_eq!(
-            wwhrs
-                .get_efficiency_from_flowrate(5.0, WwhrsConfiguration::CWaterHeatingSystem)
-                .unwrap(),
+            wwhrs.get_efficiency_from_flowrate(5.0, WwhrsConfiguration::CWaterHeatingSystem),
             38.9
         );
     }
@@ -1355,20 +1322,17 @@ mod tests {
         )
         .unwrap();
 
-        wwhrs
-            .calculate_performance(WwhrsConfiguration::BShower, 35., 8., 8., 55., timestep)
-            .unwrap();
+        wwhrs.calculate_performance(WwhrsConfiguration::BShower, 35., 8., 8., 55., timestep);
 
         // Verify it uses specific efficiencies, not reduction factor
         // Efficiency at 8 L/min should be interpolated from system_b_efficiencies
-        let efficiency_8 = wwhrs
-            .get_efficiency_from_flowrate(8.0, WwhrsConfiguration::BShower)
-            .unwrap();
+        let efficiency_8 = wwhrs.get_efficiency_from_flowrate(8.0, WwhrsConfiguration::BShower);
         assert_ne!(
             efficiency_8,
-            wwhrs
-                .get_efficiency_from_flowrate(8.0, WwhrsConfiguration::AShowerAndWaterHeatingSystem)
-                .unwrap()
+            wwhrs.get_efficiency_from_flowrate(
+                8.0,
+                WwhrsConfiguration::AShowerAndWaterHeatingSystem
+            )
         );
     }
 
@@ -1397,26 +1361,24 @@ mod tests {
         )
         .unwrap();
 
-        wwhrs
-            .calculate_performance(
-                WwhrsConfiguration::CWaterHeatingSystem,
-                35.,
-                8.,
-                8.,
-                55.,
-                timestep,
-            )
-            .unwrap();
+        wwhrs.calculate_performance(
+            WwhrsConfiguration::CWaterHeatingSystem,
+            35.,
+            8.,
+            8.,
+            55.,
+            timestep,
+        );
 
         // Verify it uses specific efficiencies, not reduction factor
-        let efficiency_8 = wwhrs
-            .get_efficiency_from_flowrate(8.0, WwhrsConfiguration::CWaterHeatingSystem)
-            .unwrap();
+        let efficiency_8 =
+            wwhrs.get_efficiency_from_flowrate(8.0, WwhrsConfiguration::CWaterHeatingSystem);
         assert_ne!(
             efficiency_8,
-            wwhrs
-                .get_efficiency_from_flowrate(8.0, WwhrsConfiguration::AShowerAndWaterHeatingSystem)
-                .unwrap()
+            wwhrs.get_efficiency_from_flowrate(
+                8.0,
+                WwhrsConfiguration::AShowerAndWaterHeatingSystem
+            )
         );
     }
 
@@ -1445,9 +1407,8 @@ mod tests {
         .unwrap();
 
         // System B uses flowrate_cold_water if provided
-        let result = wwhrs
-            .calculate_performance(WwhrsConfiguration::BShower, 35., 8., 6., 55., timestep)
-            .unwrap();
+        let result =
+            wwhrs.calculate_performance(WwhrsConfiguration::BShower, 35., 8., 6., 55., timestep);
 
         assert_eq!(result.flowrate_hot, 3.297999789473684); // Should use provided value
     }
@@ -1482,16 +1443,14 @@ mod tests {
         .unwrap();
 
         // Set up conditions where temp_hot will equal temp_pre
-        let result = wwhrs
-            .calculate_performance(
-                WwhrsConfiguration::AShowerAndWaterHeatingSystem,
-                35.,
-                8.,
-                8.,
-                20.1038,
-                timestep,
-            )
-            .unwrap();
+        let result = wwhrs.calculate_performance(
+            WwhrsConfiguration::AShowerAndWaterHeatingSystem,
+            35.,
+            8.,
+            8.,
+            20.1038,
+            timestep,
+        );
 
         assert_eq!(result.flowrate_hot, 0.)
     }
@@ -1523,16 +1482,14 @@ mod tests {
         )
         .unwrap();
 
-        let result = wwhrs
-            .calculate_performance(
-                WwhrsConfiguration::CWaterHeatingSystem,
-                35.,
-                8.,
-                8.,
-                55.,
-                timestep,
-            )
-            .unwrap();
+        let result = wwhrs.calculate_performance(
+            WwhrsConfiguration::CWaterHeatingSystem,
+            35.,
+            8.,
+            8.,
+            55.,
+            timestep,
+        );
 
         assert_eq!(result.flowrate_hot, 0.)
     }
@@ -1888,16 +1845,14 @@ mod tests {
                 WwhrsConfiguration::BShower,
                 WwhrsConfiguration::CWaterHeatingSystem,
             ] {
-                let result = wwhrs
-                    .calculate_performance(
-                        system,
-                        shower_temp,
-                        shower_flow,
-                        8.0,
-                        hot_water_temp,
-                        timestep,
-                    )
-                    .unwrap();
+                let result = wwhrs.calculate_performance(
+                    system,
+                    shower_temp,
+                    shower_flow,
+                    8.0,
+                    hot_water_temp,
+                    timestep,
+                );
                 results.insert(system, result);
             }
 
@@ -1931,16 +1886,14 @@ mod tests {
             )
             .unwrap();
 
-            let result_low_diff = wwhrs_warm
-                .calculate_performance(
-                    WwhrsConfiguration::AShowerAndWaterHeatingSystem,
-                    36.0, // Only 1°C above cold water
-                    8.0,
-                    8.0,
-                    55.0,
-                    timestep,
-                )
-                .unwrap();
+            let result_low_diff = wwhrs_warm.calculate_performance(
+                WwhrsConfiguration::AShowerAndWaterHeatingSystem,
+                36.0, // Only 1°C above cold water
+                8.0,
+                8.0,
+                55.0,
+                timestep,
+            );
 
             // Should still calculate but effect will be minimal
             assert_eq!(result_low_diff.t_cyl_feed, 33.70675);

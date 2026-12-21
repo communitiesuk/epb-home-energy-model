@@ -1,5 +1,4 @@
 use crate::core::simulation_time::Timestep;
-use anyhow::anyhow;
 
 /// This module provides objects to represent the source(s) of cold water.
 
@@ -25,27 +24,17 @@ impl ColdWaterSource {
     }
 
     /// Return the cold water temperature and volume for the current timestep
-    pub fn get_temp_cold_water(
-        &self,
-        volume_needed: f64,
-        simtime: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    pub fn get_temp_cold_water(&self, volume_needed: f64, simtime: Timestep) -> Vec<(f64, f64)> {
         let time_series_idx = simtime.time_series_idx(self.start_day, self.time_series_step);
-        let temperature = *self.cold_water_temps.get(time_series_idx).ok_or_else(|| {
-            anyhow!(
-                "Cold water temperature not found for index {}",
-                time_series_idx
-            )
-        })?;
+        let temperature = *self
+            .cold_water_temps
+            .get(time_series_idx)
+            .expect("The cold water source was not set up with values for the entire simulation");
 
-        Ok(vec![(temperature, volume_needed)])
+        vec![(temperature, volume_needed)]
     }
 
-    pub fn draw_off_water(
-        &self,
-        volume_needed: f64,
-        simtime: Timestep,
-    ) -> anyhow::Result<Vec<(f64, f64)>> {
+    pub fn draw_off_water(&self, volume_needed: f64, simtime: Timestep) -> Vec<(f64, f64)> {
         self.get_temp_cold_water(volume_needed, simtime)
     }
 }
@@ -63,12 +52,12 @@ mod tests {
         let cold_water_source = ColdWaterSource::new(water_temps.into(), 0, 1.0);
         for (idx, t_it) in simulation_time.iter().enumerate() {
             assert_eq!(
-                cold_water_source.draw_off_water(10., t_it).unwrap(),
+                cold_water_source.draw_off_water(10., t_it),
                 vec!((water_temps[idx], 10.)),
                 "incorrect water temp returned"
             );
             assert_eq!(
-                cold_water_source.get_temp_cold_water(10., t_it).unwrap(),
+                cold_water_source.get_temp_cold_water(10., t_it),
                 vec!((water_temps[idx], 10.)),
                 "incorrect water temp returned"
             );

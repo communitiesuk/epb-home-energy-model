@@ -61,7 +61,7 @@ impl Bath {
         if let Some(vol_hot_water) = vol_hot_water {
             let vol_cold_water = vol_warm_water - vol_hot_water;
             self.cold_water_source
-                .draw_off_water(vol_cold_water, simtime)?;
+                .draw_off_water(vol_cold_water, simtime);
         }
 
         Ok((vol_hot_water, vol_warm_water, bath_duration))
