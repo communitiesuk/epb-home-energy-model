@@ -18,7 +18,7 @@ use arcstr::ArcStr;
 use atomic_float::AtomicF64;
 use indexmap::IndexMap;
 use nalgebra::{DMatrix, DVector};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use serde_enum_str::{Deserialize_enum_str, Serialize_enum_str};
 use serde_fields::SerdeField;
@@ -42,6 +42,27 @@ const K_M_INT: f64 = 10000.0; // J / (m2.K)
 pub(crate) fn calc_vent_heat_transfer_coeff(volume: f64, air_changes_per_hour: f64) -> f64 {
     let q_ve = air_changes_per_hour * volume / SECONDS_PER_HOUR as f64;
     AIR.density_kg_per_m3() * AIR.specific_heat_capacity() * q_ve
+}
+
+#[derive(Clone, Copy)]
+struct HeatBalanceRow {
+    diagonal: f64,
+    previous: f64,
+    next: f64,
+    rhs: f64,
+}
+
+struct InternalSurface {
+    area_fraction: f64,
+    convection: f64,
+    radiation: f64,
+    air_coupling: f64,
+}
+
+#[derive(Debug)]
+struct ExteriorIrradiance {
+    timestep: Timestep,
+    by_element: Arc<[f64]>,
 }
 
 #[derive(Debug)]
@@ -74,6 +95,7 @@ pub struct Zone {
     ///                      solved for
     no_of_temps: usize,
     temp_prev: Arc<RwLock<Vec<f64>>>,
+    exterior_irradiance: Mutex<Option<ExteriorIrradiance>>,
     print_heat_balance: bool,
     // Python has a use_fast_solver field that we don't need because we always use the equivalent fast solver in Rust
     _ventilation: Arc<InfiltrationVentilation>,
@@ -161,6 +183,7 @@ impl Zone {
             zone_idx,
             no_of_temps,
             temp_prev: Arc::new(RwLock::new(Vec::new())),
+            exterior_irradiance: Mutex::new(None),
             print_heat_balance,
             _ventilation: ventilation,
             control,
@@ -306,6 +329,35 @@ impl Zone {
         calc_vent_heat_transfer_coeff(self.volume, air_changes_per_hour)
     }
 
+    // Exterior solar forcing depends on weather and fixed geometry.
+    // Window-treatment controls still run in the conductance and solar-gains paths.
+    fn exterior_irradiance(&self, timestep: Timestep) -> anyhow::Result<Arc<[f64]>> {
+        let mut cache = self.exterior_irradiance.lock();
+        if let Some(previous) = cache.as_ref().filter(|value| {
+            value.timestep.index == timestep.index
+                && value.timestep.time.to_bits() == timestep.time.to_bits()
+                && value.timestep.step.to_bits() == timestep.step.to_bits()
+        }) {
+            return Ok(previous.by_element.clone());
+        }
+
+        let by_element = self
+            .building_elements
+            .iter()
+            .map(|named| {
+                let (direct, diffuse) = named.element.i_sol_dir_dif(timestep)?;
+                let (shade_direct, shade_diffuse) =
+                    named.element.shading_factors_direct_diffuse(timestep)?;
+                Ok(diffuse * shade_diffuse + direct * shade_direct)
+            })
+            .collect::<anyhow::Result<Arc<[f64]>>>()?;
+        *cache = Some(ExteriorIrradiance {
+            timestep,
+            by_element: by_element.clone(),
+        });
+        Ok(by_element)
+    }
+
     /// Calculate temperatures according to procedure in BS EN ISO 52016-1:2017, section 6.5.6
     ///
     ///     ## Arguments:
@@ -361,163 +413,103 @@ impl Zone {
     ) -> anyhow::Result<(Vec<f64>, Option<HeatBalance>)> {
         let h_ve = self.calc_vent_heat_transfer_coeff(ach);
 
-        // Init matrix with zeroes
-        // Number of rows in matrix = number of columns
-        // = total number of nodes + 1 for overall zone heat balance (and internal air temp)
-        let mut matrix_a: DMatrix<f64> = DMatrix::zeros(self.no_of_temps, self.no_of_temps);
+        let exterior_irradiance = self.exterior_irradiance(simtime)?;
+        let mut rows = Vec::with_capacity(self.zone_idx);
+        let mut surfaces = Vec::with_capacity(self.building_elements.len());
+        let radiant_gains = ((1.0 - F_INT_C) * gains_internal
+            + (1.0 - F_SOL_C) * gains_solar
+            + (1.0 - f_hc_c) * gains_heat_cool)
+            / self.area_el_total;
 
-        // Init vector_b with zeroes (length = number of nodes + 1 for overall zone heat balance)
-        let mut vector_b: DVector<f64> = DVector::zeros(self.no_of_temps);
-
-        // One term in eqn 39 is sum from k = 1 to n of (A_elk / A_tot). Given
-        // that A_tot is defined as the sum of A_elk from k = 1 to n, this term
-        // will always evaluate to 1.
-        // TODO (from Python) Check this is correct. It seems a bit pointless if it is but we
-        //      should probably retain it as an explicit term anyway to match
-        //      the standard.
-        let sum_area_frac = 1.0;
-
-        // Node heat balances - loop through building elements and their nodes:
-        // - Construct row of matrix_a for each node energy balance eqn
-        // - Calculate RHS of node energy balance eqn and add to vector_b
-        for (eli_idx, NamedBuildingElement { element: eli, .. }) in
-            self.building_elements.iter().enumerate()
+        for (((start, end), named), irradiance) in self
+            .element_positions
+            .iter()
+            .zip(&self.building_elements)
+            .zip(exterior_irradiance.iter())
         {
-            // External surface node (eqn 41)
-            // Get position (row == column) in matrix previously calculated for the first (external) node
-            let mut idx = self.element_positions[eli_idx].0;
-            // Position of first (external) node within element is zero
-            let mut i = 0usize;
+            let element = &named.element;
+            let capacity = element.k_pli();
+            let h_ce = element.h_ce();
+            let h_re = element.h_re();
+            let h_ri = element.h_ri();
+            let exterior_capacity = capacity[0] / delta_t;
+            let exterior_diagonal =
+                exterior_capacity + h_ce + h_re + element.h_pli_by_index_unchecked(0, simtime)?;
+            let exterior_next = -element.h_pli_by_index_unchecked(0, simtime)?;
 
-            // load in k_pli, h_ce and h_re for this element
-            let (k_pli, h_ce, h_re, h_ri, solar_absorption_coeff, therm_rad_to_sky) = (
-                eli.k_pli(),
-                eli.h_ce(),
-                eli.h_re(),
-                eli.h_ri(),
-                eli.solar_absorption_coeff(),
-                eli.therm_rad_to_sky(),
-            );
+            // External surface, intermediate nodes, and internal surface (eqns 41, 40, 39).
+            rows.push(HeatBalanceRow {
+                diagonal: exterior_diagonal,
+                previous: 0.0,
+                next: exterior_next,
+                rhs: exterior_capacity * temp_prev[*start]
+                    + (h_ce + h_re) * element.temp_ext(simtime)
+                    + element.solar_absorption_coeff() * irradiance
+                    - element.therm_rad_to_sky(),
+            });
 
-            // Coeff for temperature of this node
-            matrix_a[(idx, idx)] =
-                (k_pli[i] / delta_t) + h_ce + h_re + eli.h_pli_by_index_unchecked(i, simtime)?;
-
-            // Coeff for temperature of next node
-            matrix_a[(idx, idx + 1)] = -eli.h_pli_by_index_unchecked(i, simtime)?;
-            // RHS of heat balance eqn for this node
-            let (i_sol_dir, i_sol_dif) = eli.i_sol_dir_dif(simtime)?;
-            let (f_sh_dir, f_sh_dif) = eli.shading_factors_direct_diffuse(simtime)?;
-            vector_b[idx] = (k_pli[i] / delta_t) * temp_prev[idx]
-                + (h_ce + h_re) * eli.temp_ext(simtime)
-                + solar_absorption_coeff * (i_sol_dif * f_sh_dif + i_sol_dir * f_sh_dir)
-                - therm_rad_to_sky;
-
-            // Inside node(s), if any (eqn 40)
-            for _ in 1..(eli.number_of_inside_nodes() + 1) {
-                i += 1;
-                idx += 1;
-                // Coeff for temperature of prev node
-                matrix_a[(idx, idx - 1)] = -eli.h_pli_by_index_unchecked(i - 1, simtime)?;
-                // Coeff for temperature of this node
-                matrix_a[(idx, idx)] = (k_pli[i] / delta_t)
-                    + eli.h_pli_by_index_unchecked(i, simtime)?
-                    + eli.h_pli_by_index_unchecked(i - 1, simtime)?;
-                // Coeff for temperature of next node
-                matrix_a[(idx, idx + 1)] = -eli.h_pli_by_index_unchecked(i, simtime)?;
-                // RHS of heat balance eqn for this node
-                vector_b[idx] = (k_pli[i] / delta_t) * temp_prev[idx];
-            }
-
-            // Internal surface node (eqn 39)
-            idx += 1;
-            debug_assert_eq!(idx, self.element_positions[eli_idx].1);
-            i += 1;
-            debug_assert_eq!(i, eli.number_of_nodes() - 1);
-            // Get internal convective surface heat transfer coefficient, which
-            // depends on direction of heat flow, which depends on temperature of
-            // zone and internal surface
-            let h_ci = eli.h_ci(temp_prev[self.zone_idx], temp_prev[idx]);
-            // Coeff for temperature of prev node
-            matrix_a[(idx, idx - 1)] = -eli.h_pli_by_index_unchecked(i - 1, simtime)?;
-            // Coeff for temperature of this node
-            matrix_a[(idx, idx)] = (k_pli[i] / delta_t)
-                + h_ci
-                + h_ri * sum_area_frac
-                + eli.h_pli_by_index_unchecked(i - 1, simtime)?;
-            // Add final sum term for LHS of eqn 39 in loop below.
-            // These are coeffs for temperatures of internal surface nodes of
-            // all building elements in the zone
-            for (elk_idx, NamedBuildingElement { element: elk, .. }) in
-                self.building_elements.iter().enumerate()
-            {
-                let col = self.element_positions[elk_idx].1;
-                // The line below must be an adjustment to the existing value
-                // to handle the case where col = idx (i.e. where we have
-                // already partially set the value of the matrix element above
-                // (before this loop) and do not want to overwrite it)
-                matrix_a[(idx, col)] -= (elk.area() / self.area_el_total) * h_ri;
-            }
-            // Coeff for temperature of thermal zone
-            matrix_a[(idx, self.zone_idx)] = -h_ci;
-            // RHS of heat balance eqn for this node
-            vector_b[idx] = (k_pli[i] / delta_t) * temp_prev[idx]
-                + ((1.0 - F_INT_C) * gains_internal
-                    + (1.0 - F_SOL_C) * gains_solar
-                    + (1.0 - f_hc_c) * gains_heat_cool)
-                    / self.area_el_total;
-        }
-        // Zone heat balance:
-        // - Construct row of matrix A for zone heat balance eqn
-        // - Calculate RHS of zone heat balance eqn and add to vector_b
-        //
-        // Coeff for temperature of thermal zone
-        // TODO (from Python) Throughput factor only applies to MVHR and WHEV, therefore only
-        //      these systems accept throughput_factor as an argument to the h_ve
-        //      function, hence the branch on the type in the loop below. This
-        //      means that the MVHR and WHEV classes no longer have the same
-        //      interface as other ventilation element classes, which could make
-        //      future development more difficult. Ideally, we would find a
-        //      cleaner way to implement this difference.
-        matrix_a[(self.zone_idx, self.zone_idx)] = (self.c_int / delta_t)
-            + self
-                .building_elements
+            // Keep the order of conductance evaluations. Window treatments can
+            // update their controls while the conductance is being calculated.
+            for (layer, layer_capacity) in capacity
                 .iter()
                 .enumerate()
-                .map(|(eli_idx, nel)| {
-                    let NamedBuildingElement { element: eli, .. } = nel;
-                    eli.area()
-                        * eli.h_ci(
-                            temp_prev[self.zone_idx],
-                            temp_prev[self.element_positions[eli_idx].1],
-                        )
-                })
+                .skip(1)
+                .take(element.number_of_inside_nodes())
+            {
+                let node = start + layer;
+                let capacity_per_step = layer_capacity / delta_t;
+                rows.push(HeatBalanceRow {
+                    previous: -element.h_pli_by_index_unchecked(layer - 1, simtime)?,
+                    diagonal: capacity_per_step
+                        + element.h_pli_by_index_unchecked(layer, simtime)?
+                        + element.h_pli_by_index_unchecked(layer - 1, simtime)?,
+                    next: -element.h_pli_by_index_unchecked(layer, simtime)?,
+                    rhs: capacity_per_step * temp_prev[node],
+                });
+            }
+
+            let h_ci = element.h_ci(temp_prev[self.zone_idx], temp_prev[*end]);
+            let interior_layer = end - start;
+            let interior_capacity = capacity[interior_layer] / delta_t;
+            rows.push(HeatBalanceRow {
+                previous: -element.h_pli_by_index_unchecked(interior_layer - 1, simtime)?,
+                diagonal: interior_capacity
+                    + h_ci
+                    + h_ri
+                    + element.h_pli_by_index_unchecked(interior_layer - 1, simtime)?,
+                next: 0.0,
+                rhs: interior_capacity * temp_prev[*end] + radiant_gains,
+            });
+
+            let area = element.area();
+            surfaces.push(InternalSurface {
+                area_fraction: area / self.area_el_total,
+                convection: h_ci,
+                radiation: h_ri,
+                air_coupling: area * h_ci,
+            });
+        }
+
+        // Zone air heat balance (eqn 38).
+        let air_capacity = self.c_int / delta_t;
+        let air_diagonal = air_capacity
+            + surfaces
+                .iter()
+                .map(|surface| surface.air_coupling)
                 .sum_with_accumulator::<Sum2<_>>()
             + h_ve
             + self.tb_heat_trans_coeff;
-
-        // Add final sum term for LHS of eqn 38 in loop below.
-        // These are coeffs for temperatures of internal surface nodes of
-        // all building elements in the zone
-        for (eli_idx, NamedBuildingElement { element: eli, .. }) in
-            self.building_elements.iter().enumerate()
-        {
-            let col = self.element_positions[eli_idx].1; // Column for internal surface node temperature
-            matrix_a[(self.zone_idx, col)] = -eli.area()
-                * eli.h_ci(
-                    temp_prev[self.zone_idx],
-                    temp_prev[self.element_positions[eli_idx].1],
-                );
-        }
-        // RHS of heat balance eqn for zone
-        vector_b[self.zone_idx] = (self.c_int / delta_t) * temp_prev[self.zone_idx]
+        let air_rhs = air_capacity * temp_prev[self.zone_idx]
             + h_ve * avg_supply_temp
             + self.tb_heat_trans_coeff * temp_ext_air
             + F_INT_C * gains_internal
             + F_SOL_C * gains_solar
             + f_hc_c * gains_heat_cool;
 
-        let vector_x = self.fast_solver(&mut matrix_a, &mut vector_b)?;
+        let vector_x = match self.solve_heat_balance(&rows, &surfaces, air_diagonal, air_rhs) {
+            Some(temperatures) => temperatures,
+            None => self.solve_heat_balance_dense(&rows, &surfaces, air_diagonal, air_rhs)?,
+        };
 
         let heat_balance = print_heat_balance.then(|| {
             // Collect outputs, in W, for heat balance at air node
@@ -590,27 +582,18 @@ impl Zone {
                 // Get position in vector for the first (external) node of the building element
                 let idx = self.element_positions[eli_idx].0;
                 let temp_ext_surface = vector_x[idx];
-                let (i_sol_dir, i_sol_dif) = eli
-                    .i_sol_dir_dif(simtime)
-                    .expect("Expected i_sol_dir_dif to be calculable.");
-                let (f_sh_dir, f_sh_dif) = eli
-                    .shading_factors_direct_diffuse(simtime)
-                    .expect("Expected shading factors direct diffuse to be calculable.");
+                let irradiance = exterior_irradiance[eli_idx];
                 hb_fabric_ext_air_convective +=
                     eli.area() * eli.h_ce() * (eli.temp_ext(simtime) - temp_ext_surface);
                 hb_fabric_ext_air_radiative +=
                     eli.area() * eli.h_re() * (eli.temp_ext(simtime) - temp_ext_surface);
-                hb_fabric_ext_sol += eli.area()
-                    * eli.solar_absorption_coeff()
-                    * (i_sol_dif * f_sh_dif + i_sol_dir * f_sh_dir);
+                hb_fabric_ext_sol += eli.area() * eli.solar_absorption_coeff() * irradiance;
                 hb_fabric_ext_sky += eli.area() * (-eli.therm_rad_to_sky());
                 // fabric heat loss per building element type
                 let hb_fabric_ext = eli.area()
                     * ((eli.h_ce()) * (eli.temp_ext(simtime) - temp_ext_surface))
                     + eli.area() * (eli.h_re()) * (eli.temp_ext(simtime) - temp_ext_surface)
-                    + eli.area()
-                        * eli.solar_absorption_coeff()
-                        * (i_sol_dif * f_sh_dif + i_sol_dir * f_sh_dir)
+                    + eli.area() * eli.solar_absorption_coeff() * irradiance
                     + eli.area() * (-eli.therm_rad_to_sky());
                 match eli.as_ref() {
                     BuildingElement::Opaque(_) => {
@@ -656,6 +639,122 @@ impl Zone {
         });
 
         Ok((vector_x, heat_balance))
+    }
+
+    /// Eliminate each element's tridiagonal chain, then solve for zone air
+    /// temperature and the area-weighted mean of the internal surface temperatures.
+    fn solve_heat_balance(
+        &self,
+        rows: &[HeatBalanceRow],
+        surfaces: &[InternalSurface],
+        air_diagonal: f64,
+        air_rhs: f64,
+    ) -> Option<Vec<f64>> {
+        // Use the pivoting solver if elimination would divide by a small
+        // pivot relative to the coefficients involved.
+        const MIN_RELATIVE_PIVOT: f64 = 1e-10;
+        let mut reduced = rows.to_vec();
+        let mut radiant_diagonal = 1.0;
+        let mut radiant_to_air = 0.0;
+        let mut radiant_rhs = 0.0;
+        let mut air_diagonal = air_diagonal;
+        let mut air_to_radiant = 0.0;
+        let mut air_rhs = air_rhs;
+
+        for (&(start, end), surface) in self.element_positions.iter().zip(surfaces) {
+            for node in start..end {
+                let previous = reduced[node];
+                if !previous.diagonal.is_finite()
+                    || previous.diagonal <= MIN_RELATIVE_PIVOT * previous.next.abs()
+                {
+                    return None;
+                }
+                let current = &mut reduced[node + 1];
+                current.diagonal -= previous.next * current.previous / previous.diagonal;
+                current.rhs -= previous.rhs * current.previous / previous.diagonal;
+            }
+
+            // The surface equation is d*T_surface - h_ri*T_radiant - h_ci*T_air = rhs.
+            // Substitute T_surface into both the weighted mean and the zone air balance.
+            let row = reduced[end];
+            if !row.diagonal.is_finite()
+                || row.diagonal
+                    <= MIN_RELATIVE_PIVOT * (surface.convection.abs() + surface.radiation.abs())
+            {
+                return None;
+            }
+            let radiant_response = surface.radiation / row.diagonal;
+            let air_response = surface.convection / row.diagonal;
+            let free_temperature = row.rhs / row.diagonal;
+            radiant_diagonal -= surface.area_fraction * radiant_response;
+            radiant_to_air += surface.area_fraction * air_response;
+            radiant_rhs += surface.area_fraction * free_temperature;
+            air_diagonal -= surface.air_coupling * air_response;
+            air_to_radiant += surface.air_coupling * radiant_response;
+            air_rhs += surface.air_coupling * free_temperature;
+        }
+
+        let diagonal_product = radiant_diagonal * air_diagonal;
+        let coupling_product = radiant_to_air * air_to_radiant;
+        let determinant = diagonal_product - coupling_product;
+        if !determinant.is_finite()
+            || determinant <= MIN_RELATIVE_PIVOT * (diagonal_product.abs() + coupling_product.abs())
+        {
+            return None;
+        }
+
+        let air_temp = (radiant_diagonal * air_rhs + air_to_radiant * radiant_rhs) / determinant;
+        let radiant_temp = (air_diagonal * radiant_rhs + radiant_to_air * air_rhs) / determinant;
+        let mut temperatures = vec![0.0; self.no_of_temps];
+        temperatures[self.zone_idx] = air_temp;
+
+        for (&(start, end), surface) in self.element_positions.iter().zip(surfaces) {
+            let row = reduced[end];
+            temperatures[end] =
+                (row.rhs + surface.radiation * radiant_temp + surface.convection * air_temp)
+                    / row.diagonal;
+            for node in (start..end).rev() {
+                let row = reduced[node];
+                temperatures[node] = (row.rhs - row.next * temperatures[node + 1]) / row.diagonal;
+            }
+        }
+
+        temperatures
+            .iter()
+            .all(|t| t.is_finite())
+            .then_some(temperatures)
+    }
+
+    fn solve_heat_balance_dense(
+        &self,
+        rows: &[HeatBalanceRow],
+        surfaces: &[InternalSurface],
+        air_diagonal: f64,
+        air_rhs: f64,
+    ) -> Result<Vec<f64>, SolverError> {
+        let mut coeffs = DMatrix::zeros(self.no_of_temps, self.no_of_temps);
+        let mut rhs = DVector::zeros(self.no_of_temps);
+        for (&(start, end), surface) in self.element_positions.iter().zip(surfaces) {
+            for node in start..=end {
+                let row = rows[node];
+                coeffs[(node, node)] = row.diagonal;
+                rhs[node] = row.rhs;
+                if node < end {
+                    coeffs[(node, node + 1)] = row.next;
+                }
+                if node > start {
+                    coeffs[(node, node - 1)] = row.previous;
+                }
+            }
+            for (&(_, other_end), other) in self.element_positions.iter().zip(surfaces) {
+                coeffs[(end, other_end)] -= other.area_fraction * surface.radiation;
+            }
+            coeffs[(end, self.zone_idx)] = -surface.convection;
+            coeffs[(self.zone_idx, end)] = -surface.air_coupling;
+        }
+        coeffs[(self.zone_idx, self.zone_idx)] = air_diagonal;
+        rhs[self.zone_idx] = air_rhs;
+        self.fast_solver(&mut coeffs, &mut rhs)
     }
 
     /// Optimised heat balance solver
@@ -2451,6 +2550,49 @@ mod tests {
 
         for (i, expected_temp) in expected.data.as_vec().iter().enumerate() {
             assert_relative_eq!(result[i], expected_temp);
+        }
+    }
+
+    #[rstest]
+    fn test_structured_heat_balance_matches_dense(thermal_bridging_objects: ThermalBridging) {
+        let zone = zone(thermal_bridging_objects, None).unwrap();
+        let mut rows = Vec::new();
+        let mut surfaces = Vec::new();
+        let mut air_diagonal = 20.0;
+        for (i, (&(start, end), named)) in zone
+            .element_positions
+            .iter()
+            .zip(&zone.building_elements)
+            .enumerate()
+        {
+            let area = named.element.area();
+            let convection = 0.7 + 0.4 * i as f64;
+            let radiation = 4.8 + 0.2 * i as f64;
+            for node in start..=end {
+                rows.push(HeatBalanceRow {
+                    diagonal: if node == start { 3.0 } else { 16.0 + i as f64 },
+                    previous: if node > start { -2.8 } else { 0.0 },
+                    next: if node < end { -3.0 } else { 0.0 },
+                    rhs: 10.0 + 2.0 * node as f64,
+                });
+            }
+            surfaces.push(InternalSurface {
+                area_fraction: area / zone.area_el_total,
+                convection,
+                radiation,
+                air_coupling: area * convection,
+            });
+            air_diagonal += area * convection;
+        }
+
+        let expected = zone
+            .solve_heat_balance_dense(&rows, &surfaces, air_diagonal, 370.0)
+            .unwrap();
+        let actual = zone
+            .solve_heat_balance(&rows, &surfaces, air_diagonal, 370.0)
+            .unwrap();
+        for (actual, expected) in actual.iter().zip(&expected) {
+            assert_relative_eq!(actual, expected, epsilon = 1e-12, max_relative = 1e-12);
         }
     }
 

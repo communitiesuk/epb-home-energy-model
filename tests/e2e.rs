@@ -520,12 +520,8 @@ mod compare {
                         OutputCellValue::Number(other_float) => *other_float,
                         _ => unreachable!(),
                     };
-                    let non_fractional_decimal_places = float.log10().floor().max(0.) as i32;
-                    // allow for a lesser fractional threshold for numbers where the integer part is higher than powers of 10
-                    let difference_threshold =
-                        float_threshold * 10f64.powi(non_fractional_decimal_places);
                     let numerical_difference = (float - other_float).abs();
-                    if numerical_difference < difference_threshold {
+                    if numbers_within_threshold(float, other_float, float_threshold) {
                         Ok(())
                     } else {
                         Err(Difference::Number {
@@ -552,6 +548,13 @@ mod compare {
                             && string.to_lowercase() == other_string.to_lowercase()
                         {
                             Ok(())
+                        } else if embedded_numbers_within_threshold(
+                            string,
+                            other_string,
+                            float_threshold,
+                        ) {
+                            // e.g. hot water "events" cells, which render floats inside text
+                            Ok(())
                         } else {
                             Err(Difference::String {
                                 left: string.clone(),
@@ -563,6 +566,80 @@ mod compare {
                 }
             }
         }
+    }
+
+    fn numbers_within_threshold(float: f64, other_float: f64, float_threshold: f64) -> bool {
+        let non_fractional_decimal_places = float.log10().floor().max(0.) as i32;
+        // allow for a lesser fractional threshold for numbers where the integer part is higher than powers of 10
+        let difference_threshold = float_threshold * 10f64.powi(non_fractional_decimal_places);
+        (float - other_float).abs() < difference_threshold
+    }
+
+    /// Compare two strings that differ only in numbers written inside them: the
+    /// text around the numbers must be identical, and each pair of numbers must
+    /// be within the same threshold as numeric cells.
+    fn embedded_numbers_within_threshold(left: &str, right: &str, float_threshold: f64) -> bool {
+        fn split(value: &str) -> Vec<(bool, &str)> {
+            let is_numeric =
+                |c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E');
+            let mut parts = Vec::new();
+            let mut start = 0;
+            for (i, c) in value.char_indices() {
+                if i > start && is_numeric(c) != is_numeric(value[start..].chars().next().unwrap())
+                {
+                    parts.push(&value[start..i]);
+                    start = i;
+                }
+            }
+            if start < value.len() {
+                parts.push(&value[start..]);
+            }
+            parts
+                .into_iter()
+                .map(|part| (part.parse::<f64>().is_ok(), part))
+                .collect()
+        }
+        let (left, right) = (split(left), split(right));
+        left.len() == right.len()
+            && left
+                .iter()
+                .zip(&right)
+                .all(|(&(left_is_number, l), &(right_is_number, r))| {
+                    if left_is_number && right_is_number {
+                        numbers_within_threshold(
+                            l.parse().unwrap(),
+                            r.parse().unwrap(),
+                            float_threshold,
+                        )
+                    } else {
+                        l == r
+                    }
+                })
+    }
+
+    #[test]
+    fn test_embedded_numbers_within_threshold() {
+        let expected = "O: 0.9120442292 (0.9651350351 @ 41) | P: 5.235987756";
+        assert!(embedded_numbers_within_threshold(
+            expected,
+            "O: 0.9120442291 (0.9651350351 @ 41) | P: 5.235987756",
+            FLOAT_THRESHOLD
+        ));
+        assert!(!embedded_numbers_within_threshold(
+            expected,
+            "O: 0.9130442292 (0.9651350351 @ 41) | P: 5.235987756",
+            FLOAT_THRESHOLD
+        ));
+        assert!(!embedded_numbers_within_threshold(
+            expected,
+            "S: 0.9120442292 (0.9651350351 @ 41) | P: 5.235987756",
+            FLOAT_THRESHOLD
+        ));
+        assert!(!embedded_numbers_within_threshold(
+            expected,
+            "O: 0.9120442292 (0.9651350351 @ 41)",
+            FLOAT_THRESHOLD
+        ));
     }
 
     impl From<&str> for OutputCellValue {
