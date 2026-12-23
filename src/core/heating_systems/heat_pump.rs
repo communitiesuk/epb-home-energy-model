@@ -1941,7 +1941,6 @@ pub struct HeatPump {
     sink_type: HeatPumpSinkType,
     backup_ctrl: HeatPumpBackupControlType,
     time_delay_backup: Option<f64>,
-    modulating_ctrl: bool,
     time_constant_onoff_operation: f64,
     temp_return_feed_max: Option<f64>,
     temp_lower_op_limit: f64,
@@ -1970,13 +1969,27 @@ pub struct HeatPump {
     energy_supply_heat_source_connections: IndexMap<ArcStr, Arc<EnergySupplyConnection>>,
     overvent_ratio: f64,
     test_data: HeatPumpTestData,
-    temp_min_modulation_rate_low: Option<f64>,
-    min_modulation_rate_low: Option<f64>,
-    temp_min_modulation_rate_high: Option<f64>,
-    min_modulation_rate_55: Option<f64>,
+    modulating_control_fields: Option<ModulatingControlFields>,
     detailed_results: Option<Vec<Arc<RwLock<Vec<ServiceResult>>>>>,
     #[cfg(test)]
     canned_whether_delay: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ModulatingControlFields {
+    temp_min_modulation_rate_low: f64,
+    min_modulation_rate_low: f64,
+    high_modulation_rates: HighModulationRates,
+}
+
+/// enum to capture if fields for high modulation rates are present because 55C is in test data
+#[derive(Clone, Copy, Debug)]
+enum HighModulationRates {
+    NoHighRates,
+    TestDataContains55 {
+        temp_min_modulation_rate_high: f64,
+        min_modulation_rate_55: f64,
+    },
 }
 
 impl HeatPump {
@@ -2225,50 +2238,39 @@ impl HeatPump {
 
         let test_data = HeatPumpTestData::new(test_data_after_interpolation)?;
 
-        let (
-            temp_min_modulation_rate_low,
-            min_modulation_rate_low,
-            temp_min_modulation_rate_high,
-            min_modulation_rate_55,
-        ) = if modulating_ctrl {
-            let (temp_min_modulation_rate_low, min_modulation_rate_low) = match sink_type {
-                HeatPumpSinkType::Air => (
-                    Some(celsius_to_kelvin(20.)?),
-                    Some(
+        let modulating_control_fields = modulating_ctrl
+            .then(|| {
+                let (temp_min_modulation_rate_low, min_modulation_rate_low) = match sink_type {
+                    HeatPumpSinkType::Air => (
+                        celsius_to_kelvin(20.)?,
                         min_modulation_rate_20
-                            .ok_or(anyhow!("expected a min_modulation_rate_20 provided"))?,
+                            .ok_or_else(|| anyhow!("expected a min_modulation_rate_20 provided"))?,
                     ),
-                ),
-                HeatPumpSinkType::Water | HeatPumpSinkType::Glycol25 => (
-                    Some(celsius_to_kelvin(35.)?),
-                    Some(
+                    HeatPumpSinkType::Water | HeatPumpSinkType::Glycol25 => (
+                        celsius_to_kelvin(35.)?,
                         min_modulation_rate_35
                             .ok_or(anyhow!("expected a min_modulation_rate_35 provided"))?,
                     ),
-                ),
-            };
-            let (temp_min_modulation_rate_high, min_modulation_rate_55) =
-                if test_data.design_flow_temps.contains(&OrderedFloat(55.)) {
-                    (
-                        Some(celsius_to_kelvin(55.)?),
-                        Some(
-                            min_modulation_rate_55
-                                .ok_or(anyhow!("expected a min_modulation_rate_55 provided"))?,
-                        ),
-                    )
-                } else {
-                    (None, None)
                 };
+                let high_modulation_rates: HighModulationRates =
+                    if test_data.design_flow_temps.contains(&OrderedFloat(55.)) {
+                        HighModulationRates::TestDataContains55 {
+                            temp_min_modulation_rate_high: celsius_to_kelvin(55.)?,
+                            min_modulation_rate_55: min_modulation_rate_55.ok_or_else(|| {
+                                anyhow!("expected a min_modulation_rate_55 provided")
+                            })?,
+                        }
+                    } else {
+                        HighModulationRates::NoHighRates
+                    };
 
-            (
-                temp_min_modulation_rate_low,
-                min_modulation_rate_low,
-                temp_min_modulation_rate_high,
-                min_modulation_rate_55,
-            )
-        } else {
-            (None, None, None, None)
-        };
+                anyhow::Ok(ModulatingControlFields {
+                    min_modulation_rate_low,
+                    temp_min_modulation_rate_low,
+                    high_modulation_rates,
+                })
+            })
+            .transpose()?;
 
         let detailed_results = if output_detailed_results {
             Some(vec![])
@@ -2303,7 +2305,6 @@ impl HeatPump {
             sink_type,
             backup_ctrl,
             time_delay_backup,
-            modulating_ctrl,
             time_constant_onoff_operation,
             temp_return_feed_max,
             temp_lower_op_limit,
@@ -2331,10 +2332,7 @@ impl HeatPump {
             energy_supply_heat_source_connections: Default::default(),
             overvent_ratio,
             test_data,
-            temp_min_modulation_rate_low,
-            min_modulation_rate_low,
-            temp_min_modulation_rate_high,
-            min_modulation_rate_55,
+            modulating_control_fields,
             detailed_results,
             #[cfg(test)]
             canned_whether_delay: None,
@@ -2610,7 +2608,7 @@ impl HeatPump {
             self.test_data.capacity_op_cond_var_flow_or_source_temp(
                 temp_output,
                 temp_source,
-                self.modulating_ctrl,
+                self.modulating_control_fields.is_some(),
                 design_flow_temp_op_cond,
             )
         }
@@ -3444,29 +3442,22 @@ impl HeatPump {
             time_running_current_service / time_available_for_current_service
         };
 
-        let load_ratio_continuous_min = if self.modulating_ctrl {
-            let min_modulation_rate_low = self
-                .min_modulation_rate_low
-                .expect("A min_modulation_rate_low was expected to have been set");
-            if self
-                .test_data
-                .design_flow_temps
-                .contains(&OrderedFloat(55.))
+        let load_ratio_continuous_min = if let Some(ModulatingControlFields {
+            temp_min_modulation_rate_low,
+            min_modulation_rate_low,
+            high_modulation_rates,
+        }) = self.modulating_control_fields
+        {
+            // we have this variant if test data design flow temps contains 55 - this check is made in the Python explicitly
+            if let HighModulationRates::TestDataContains55 {
+                temp_min_modulation_rate_high,
+                min_modulation_rate_55,
+            } = high_modulation_rates
             {
-                let temp_min_modulation_rate_high = self
-                    .temp_min_modulation_rate_high
-                    .expect("temp_min_modulation_rate_high expected to have been provided");
-                let temp_min_modulation_rate_low = self
-                    .temp_min_modulation_rate_low
-                    .expect("temp_min_modulation_rate_low expected to have been provided");
                 np_interp(
                     temp_output,
                     &[temp_min_modulation_rate_low, temp_min_modulation_rate_high],
-                    &[
-                        min_modulation_rate_low,
-                        self.min_modulation_rate_55
-                            .expect("A min modulation rate was expected for a 55 air flow temp"),
-                    ],
+                    &[min_modulation_rate_low, min_modulation_rate_55],
                 )
             } else {
                 min_modulation_rate_low
@@ -9323,7 +9314,8 @@ mod tests {
             None,
         );
         // Test without modulating ctrl
-        heat_pump.modulating_ctrl = false;
+        // (we have modulating control fields, so we'll take them just now for equivalent of modulating_ctrl = false...)
+        let modulating_control_fields = heat_pump.modulating_control_fields.take().unwrap();
 
         let (load_ratio, load_ratio_continuous_min, hp_operating_in_onoff_mode) =
             heat_pump.load_ratio_and_mode(1., 1., 50.).unwrap();
@@ -9333,7 +9325,10 @@ mod tests {
         assert!(!hp_operating_in_onoff_mode);
 
         // Test with modulating ctrl
-        heat_pump.modulating_ctrl = true;
+        // (... and then restore them for the equivalent of modulating_ctrl = true)
+        heat_pump
+            .modulating_control_fields
+            .replace(modulating_control_fields);
 
         let (load_ratio, load_ratio_continuous_min, hp_operating_in_onoff_mode) =
             heat_pump.load_ratio_and_mode(0.6, 0.8, 50.).unwrap();
