@@ -3029,8 +3029,8 @@ mod tests {
     }
 
     #[fixture]
-    fn end_day() -> Option<u32> {
-        Some(0)
+    fn end_day() -> u32 {
+        0
     }
 
     #[fixture]
@@ -3039,13 +3039,13 @@ mod tests {
     }
 
     #[fixture]
-    fn january_first() -> Option<u32> {
-        Some(1)
+    fn january_first() -> u32 {
+        1
     }
 
     #[fixture]
-    fn daylight_savings() -> Option<DaylightSavingsConfig> {
-        Some(NotApplicable)
+    fn daylight_savings() -> DaylightSavingsConfig {
+        NotApplicable
     }
 
     #[fixture]
@@ -3123,10 +3123,10 @@ mod tests {
             longitude(),
             timezone(),
             start_day(),
-            end_day(),
+            end_day().into(),
             time_series_step(),
-            january_first(),
-            daylight_savings(),
+            january_first().into(),
+            daylight_savings().into(),
             leap_day_included(),
             direct_beam_conversion_needed(),
             shading_segments(),
@@ -3150,10 +3150,10 @@ mod tests {
             longitude(),
             timezone(),
             start_day(),
-            end_day(),
+            end_day().into(),
             time_series_step(),
-            january_first(),
-            daylight_savings(),
+            january_first().into(),
+            daylight_savings().into(),
             leap_day_included(),
             direct_beam_conversion_needed(),
             segments.into(),
@@ -5684,10 +5684,10 @@ mod tests {
             longitude(),
             timezone(),
             start_day(),
-            end_day(),
+            end_day().into(),
             time_series_step(),
-            january_first(),
-            daylight_savings(),
+            january_first().into(),
+            daylight_savings().into(),
             leap_day_included(),
             direct_beam_conversion_needed(),
             Some(shading_segments),
@@ -5972,10 +5972,10 @@ mod tests {
             longitude(),
             timezone(),
             start_day(),
-            end_day(),
+            end_day().into(),
             time_series_step(),
-            january_first(),
-            daylight_savings(),
+            january_first().into(),
+            daylight_savings().into(),
             leap_day_included(),
             direct_beam_conversion_needed(),
             Some(shading_segments),

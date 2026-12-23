@@ -619,8 +619,8 @@ mod tests {
     }
 
     #[fixture]
-    fn system_a_utilisation_factor() -> Option<f64> {
-        Some(0.7)
+    fn system_a_utilisation_factor() -> f64 {
+        0.7
     }
 
     #[rstest]
@@ -628,7 +628,7 @@ mod tests {
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
         cold_water_source: Arc<ColdWaterSource>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
     ) {
         let system_b_efficiencies = Some(vec![36.3, 31.7, 28.2, 25.4, 23.2]);
         let system_b_utilisation_factor = Some(0.65);
@@ -641,7 +641,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             system_b_efficiencies,
             system_b_utilisation_factor,
             system_c_efficiencies,
@@ -904,13 +904,13 @@ mod tests {
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
         cold_water_source: Arc<ColdWaterSource>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
     ) {
         let wwhrs = WwhrsInstantaneous::new(
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             None,
@@ -942,7 +942,7 @@ mod tests {
     fn test_calculate_performance_system_a(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
         simulation_time: SimulationTime,
     ) {
@@ -950,7 +950,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             None,
@@ -977,7 +977,7 @@ mod tests {
     fn test_calculate_performance_system_b(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
         simulation_time: SimulationTime,
     ) {
@@ -985,7 +985,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             Some(0.65),
             None,
@@ -1013,7 +1013,7 @@ mod tests {
     fn test_calculate_performance_system_b_division_by_zero(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
         simulation_time: SimulationTime,
     ) {
@@ -1021,7 +1021,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             Some(0.65),
             None,
@@ -1047,7 +1047,7 @@ mod tests {
     fn test_calculate_performance_system_c(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
         simulation_time: SimulationTime,
     ) {
@@ -1055,7 +1055,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             None,
@@ -1083,7 +1083,7 @@ mod tests {
     fn test_calculate_performance_system_c_division_by_zero(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         simulation_time: SimulationTime,
     ) {
         // Create cold water source with temp matching target
@@ -1094,7 +1094,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source.into(),
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             None,
@@ -1121,14 +1121,14 @@ mod tests {
     fn test_get_efficiency_from_flowrate_interpolation(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
     ) {
         let wwhrs = WwhrsInstantaneous::new(
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             None,
@@ -1183,7 +1183,7 @@ mod tests {
     fn test_get_efficiency_from_flowrate_all_systems(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
     ) {
         let system_b_efficiencies = vec![36.3, 31.7, 28.2, 25.4, 23.2];
@@ -1193,7 +1193,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             Some(system_b_efficiencies),
             None,
             Some(system_c_efficiencies),
@@ -1225,7 +1225,7 @@ mod tests {
     fn test_temperature_methods(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
         simulation_time: SimulationTime,
     ) {
@@ -1235,7 +1235,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             None,
@@ -1268,14 +1268,14 @@ mod tests {
     fn test_last_used_time_tracking(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
     ) {
         let mut wwhrs = WwhrsInstantaneous::new(
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             None,
@@ -1303,7 +1303,7 @@ mod tests {
     fn test_system_b_with_specific_efficiencies(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
         simulation_time: SimulationTime,
     ) {
@@ -1314,7 +1314,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             Some(system_b_efficiencies),
             Some(0.65),
             None,
@@ -1342,7 +1342,7 @@ mod tests {
     fn test_system_c_with_specific_efficiencies(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
         simulation_time: SimulationTime,
     ) {
@@ -1353,7 +1353,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             Some(system_c_efficiencies),
@@ -1388,7 +1388,7 @@ mod tests {
     fn test_edge_cases_flowrate_cold_water(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
         simulation_time: SimulationTime,
     ) {
@@ -1398,7 +1398,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             Some(0.65),
             None,
@@ -1424,7 +1424,7 @@ mod tests {
     fn test_system_a_temp_hot_equals_temp_pre(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
         simulation_time: SimulationTime,
     ) {
@@ -1434,7 +1434,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             None,
@@ -1464,7 +1464,7 @@ mod tests {
     fn test_system_c_temp_hot_equals_temp_main(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         simulation_time: SimulationTime,
     ) {
         let timestep = simulation_time.iter().next().unwrap();
@@ -1474,7 +1474,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             None,
@@ -1500,7 +1500,7 @@ mod tests {
     fn test_draw_off_water_method(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
         simulation_time: SimulationTime,
     ) {
@@ -1510,7 +1510,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             None,
@@ -1543,7 +1543,7 @@ mod tests {
     fn test_register_preheated_volume_accumulation(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
         simulation_time: SimulationTime,
     ) {
@@ -1551,7 +1551,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             None,
@@ -1578,7 +1578,7 @@ mod tests {
     fn test_register_zero_volume(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
         simulation_time: SimulationTime,
     ) {
@@ -1586,7 +1586,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             None,
@@ -1609,7 +1609,7 @@ mod tests {
     fn test_preheated_volume_not_consumed_by_get_temp(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
         simulation_time: SimulationTime,
     ) {
@@ -1617,7 +1617,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             None,
@@ -1643,7 +1643,7 @@ mod tests {
     fn test_draw_off_consumes_preheated_volume(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
         simulation_time: SimulationTime,
     ) {
@@ -1653,7 +1653,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             None,
@@ -1680,14 +1680,14 @@ mod tests {
     fn test_register_negative_volume_raises_error(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
     ) {
         let wwhrs = WwhrsInstantaneous::new(
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             None,
@@ -1707,7 +1707,7 @@ mod tests {
     fn test_timestep_end_resets_preheated_volume(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
         simulation_time: SimulationTime,
     ) {
@@ -1717,7 +1717,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             None,
@@ -1747,7 +1747,7 @@ mod tests {
     fn test_get_temp_cold_water_partial_preheated(
         flow_rates: Vec<f64>,
         system_a_efficiencies: Option<Vec<f64>>,
-        system_a_utilisation_factor: Option<f64>,
+        system_a_utilisation_factor: f64,
         cold_water_source: Arc<ColdWaterSource>,
         simulation_time: SimulationTime,
     ) {
@@ -1757,7 +1757,7 @@ mod tests {
             flow_rates,
             system_a_efficiencies,
             cold_water_source,
-            system_a_utilisation_factor,
+            system_a_utilisation_factor.into(),
             None,
             None,
             None,

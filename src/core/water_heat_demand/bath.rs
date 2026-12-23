@@ -91,6 +91,7 @@ mod tests {
         );
     }
 
+    #[allow(clippy::unnecessary_wraps)]
     fn func_temp_hot_water_fixed(_t: f64) -> anyhow::Result<f64> {
         Ok(52.0)
     }

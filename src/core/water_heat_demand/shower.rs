@@ -304,6 +304,7 @@ mod tests {
             MixerShower::new(6.5, cold_water_source.into(), None, None)
         }
 
+        #[allow(clippy::unnecessary_wraps)]
         fn func_temp_hot_water_fixed(_f: f64) -> anyhow::Result<f64> {
             Ok(52.0)
         }
