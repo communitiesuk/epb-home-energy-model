@@ -116,13 +116,12 @@ fn interpolate_exhaust_air_heat_pump_test_data(
     let mut test_data_by_air_flow_rate: IndexMap<OrderedFloat<f64>, Vec<HeatPumpTestDatum>> =
         Default::default();
     for test_data_record in test_data {
-        if test_data_record.air_flow_rate.is_none() {
-            continue;
+        if let Some(air_flow_rate) = test_data_record.air_flow_rate {
+            test_data_by_air_flow_rate
+                .entry(OrderedFloat(air_flow_rate))
+                .or_default()
+                .push(HeatPumpTestDatum::from(test_data_record.clone()));
         }
-        test_data_by_air_flow_rate
-            .entry(OrderedFloat(test_data_record.air_flow_rate.unwrap()))
-            .or_default()
-            .push(HeatPumpTestDatum::from(test_data_record.clone()));
     }
 
     // check that all lists have same combination of design flow temp and test letter
@@ -506,17 +505,18 @@ impl BufferTank {
                 );
             }
 
+            let theoretical_hp_flow_temp = theoretical_hp_flow_temp.expect(
+                "theoretical_hp_flow_temp is logically expected to have been set at this point",
+            );
+
             // We are currently assuming that, by design, buffer tanks always work with fix pumps on the
             // tank-emitter side with higher flow than the flow in the hp-tank side.
             if hp_flow > self.pump_fixed_flow_rate / SECONDS_PER_MINUTE as f64 {
                 bail!("Heat pump buffer tank flow is greater than buffer tank emitter flow. Calculation aborted")
             }
 
-            let flow_temp_increase_due_to_buffer = max_of_2(
-                0.,
-                theoretical_hp_flow_temp.expect("Heat pump calc_buffer_tank function expects theoretical_hp_flow_temp to be set")
-                    - buffer_flow_temp,
-            );
+            let flow_temp_increase_due_to_buffer =
+                max_of_2(0., theoretical_hp_flow_temp - buffer_flow_temp);
 
             // TODO (from Python) Consider circumstances where the flow rate on the hp-buffer loop exceed the flow rate in the
             //      buffer-emitter loop. We think in this circumstances the flow temperature would match rather than
@@ -1491,7 +1491,7 @@ impl HeatPumpServiceWater {
             None,
             None,
             None,
-            None,
+            self.service_name.as_str(),
             timestep,
         )
     }
@@ -1670,7 +1670,7 @@ impl HeatPumpServiceSpace {
         let temp_return_feed_k = celsius_to_kelvin(temp_return_feed)?;
 
         let mut heat_pump = self.heat_pump.lock();
-        let source_type = heat_pump.source_type;
+        let source_type = (&heat_pump.source_fields).into();
         heat_pump.energy_output_max(
             temp_output_k,
             temp_return_feed_k,
@@ -1684,7 +1684,7 @@ impl HeatPumpServiceSpace {
             )),
             Some(time_start),
             emitters_data_for_buffer_tank,
-            Some(self.service_name.as_str()),
+            self.service_name.as_str(),
             timestep,
         )
     }
@@ -1717,7 +1717,7 @@ impl HeatPumpServiceSpace {
             HeatPumpEmitterType::FanCoils => TIME_CONSTANT_SPACE_FAN_COILS,
             HeatPumpEmitterType::WarmAir => TIME_CONSTANT_SPACE_WARM_AIR,
         };
-        let source_type = heat_pump.source_type;
+        let source_type = (&heat_pump.source_fields).into();
         heat_pump.demand_energy(
             &self.service_name,
             &Self::SERVICE_TYPE,
@@ -1761,7 +1761,7 @@ impl HeatPumpServiceSpace {
             HeatPumpEmitterType::FanCoils => TIME_CONSTANT_SPACE_FAN_COILS,
             HeatPumpEmitterType::WarmAir => TIME_CONSTANT_SPACE_WARM_AIR,
         };
-        let source_type = heat_pump.source_type;
+        let source_type = (&heat_pump.source_fields).into();
 
         heat_pump.running_time_throughput_factor(
             space_heat_running_time_cumulative,
@@ -1813,7 +1813,7 @@ impl HeatPumpServiceSpace {
                     temp_diff_condenser,
                     temp_diff_emit_design,
                     design_flow_temp_op_cond,
-                ).expect("Did not expect temp spread correction function to encounter an illegal temperature")
+                ).expect("Did not expect temp spread correction function to encounter a temperature less than absolute zero")
             },
         )
     }
@@ -1937,12 +1937,12 @@ pub struct HeatPump {
     service_results: Arc<RwLock<Vec<ServiceResult>>>,
     total_time_running_current_timestep_full_load: AtomicF64,
     time_running_continuous: f64,
-    source_type: HeatPumpSourceType,
+    source_fields: HeatPumpSourceFields,
     sink_type: HeatPumpSinkType,
     backup_ctrl: HeatPumpBackupControlType,
-    time_delay_backup: Option<f64>,
+    backup_ctrl_fields: HeatPumpBackupControlFields,
     time_constant_onoff_operation: f64,
-    temp_return_feed_max: Option<f64>,
+    temp_return_feed_max: ExcludingSinkTypeAirField<f64>,
     temp_lower_op_limit: f64,
     temp_diff_flow_return_min: f64,
     var_flow_temp_ctrl_during_test: bool,
@@ -1953,16 +1953,11 @@ pub struct HeatPump {
     power_crankcase_heater_mode: f64,
     power_off_mode: f64,
     power_max_backup: f64,
-    temp_distribution_heat_network: Option<f64>,
     // energy supply for heat networks
     energy_supply_heat_source: Option<Arc<RwLock<EnergySupply>>>,
     boiler: Option<Arc<RwLock<Boiler>>>,
-    cost_schedule_hybrid_hp: Option<BoilerCostScheduleHybrid>,
     cost_schedule_metadata: Option<CostScheduleMetadata>,
     volume_heated_all_services: Option<f64>,
-    eahp_mixed_max_temp: Option<f64>,
-    eahp_mixed_min_temp: Option<f64>,
-    ext_air_ratio: Option<f64>,
     buffer_tank: Option<BufferTank>,
     #[educe(Debug(ignore))]
     temp_internal_air_fn: TempInternalAirFn,
@@ -1990,6 +1985,52 @@ enum HighModulationRates {
         temp_min_modulation_rate_high: f64,
         min_modulation_rate_55: f64,
     },
+}
+
+#[derive(Debug)]
+enum ExcludingSinkTypeAirField<T: Debug> {
+    SinkTypeAir,
+    SinkTypeOther(T),
+}
+
+#[derive(Debug)]
+enum HeatPumpBackupControlFields {
+    None,
+    TopUpOrSubstitute { time_delay_backup: f64 },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum HeatPumpSourceFields {
+    Ground,
+    OutsideAir,
+    ExhaustAirMEV,
+    ExhaustAirMVHR,
+    ExhaustAirMixed {
+        eahp_mixed_min_temp: f64,
+        eahp_mixed_max_temp: f64,
+        ext_air_ratio: f64,
+    },
+    WaterGround,
+    WaterSurface,
+    HeatNetwork {
+        // corresponds to temp_distribution_heat_network in Python
+        temp_distribution: f64,
+    },
+}
+
+impl From<&HeatPumpSourceFields> for HeatPumpSourceType {
+    fn from(fields: &HeatPumpSourceFields) -> Self {
+        match fields {
+            HeatPumpSourceFields::Ground => HeatPumpSourceType::Ground,
+            HeatPumpSourceFields::OutsideAir => HeatPumpSourceType::OutsideAir,
+            HeatPumpSourceFields::ExhaustAirMEV => HeatPumpSourceType::ExhaustAirMEV,
+            HeatPumpSourceFields::ExhaustAirMVHR => HeatPumpSourceType::ExhaustAirMVHR,
+            HeatPumpSourceFields::ExhaustAirMixed { .. } => HeatPumpSourceType::ExhaustAirMixed,
+            HeatPumpSourceFields::WaterGround => HeatPumpSourceType::WaterGround,
+            HeatPumpSourceFields::WaterSurface => HeatPumpSourceType::WaterSurface,
+            HeatPumpSourceFields::HeatNetwork { .. } => HeatPumpSourceType::HeatNetwork,
+        }
+    }
 }
 
 impl HeatPump {
@@ -2129,13 +2170,13 @@ impl HeatPump {
                 )
             }
         };
-        let (time_delay_backup, power_max_backup) = match backup_ctrl {
-            HeatPumpBackupControlType::None => (None, Some(0.)),
+        let (backup_ctrl_fields, power_max_backup) = match backup_ctrl {
+            HeatPumpBackupControlType::None => (HeatPumpBackupControlFields::None, 0.),
             _ => (
-                time_delay_backup,
+                HeatPumpBackupControlFields::TopUpOrSubstitute { time_delay_backup: time_delay_backup.expect("time_delay_backup is required if backup_ctrl is not None - this case should have been caught prior to attempting to create this object") },
                 match boiler {
-                    None => power_max_backup,
-                    Some(_) => Some(0.),
+                    None => power_max_backup.expect("power_max_backup is required if backup_ctrl is not None and there is no boiler - this case should have been caught prior to attempting to create this object"),
+                    Some(_) => 0.,
                 },
             ),
         };
@@ -2158,8 +2199,12 @@ impl HeatPump {
             .transpose()?;
 
         let temp_return_feed_max = match sink_type {
-            HeatPumpSinkType::Air => None,
-            _ => temp_return_feed_max.map(celsius_to_kelvin).transpose()?,
+            HeatPumpSinkType::Air => ExcludingSinkTypeAirField::SinkTypeAir,
+            _ => temp_return_feed_max
+                .map(celsius_to_kelvin)
+                .transpose()?
+                .map(ExcludingSinkTypeAirField::SinkTypeOther)
+                .ok_or_else(|| anyhow!("temp_return_feed_max was expected for a heat pump with sink type other than air"))?,
         };
         let temp_distribution_heat_network = match source_type {
             HeatPumpSourceType::HeatNetwork => *temp_distribution_heat_network,
@@ -2208,8 +2253,12 @@ impl HeatPump {
         // in the Python there is a check here about an air flow rate being present - decided
         // any validation should really happen upstream of here
 
-        let (eahp_mixed_max_temp, eahp_mixed_min_temp, ext_air_ratio) =
-            if source_type == HeatPumpSourceType::ExhaustAirMixed {
+        let source_fields = match source_type {
+            HeatPumpSourceType::Ground => HeatPumpSourceFields::Ground,
+            HeatPumpSourceType::OutsideAir => HeatPumpSourceFields::OutsideAir,
+            HeatPumpSourceType::ExhaustAirMEV => HeatPumpSourceFields::ExhaustAirMEV,
+            HeatPumpSourceType::ExhaustAirMVHR => HeatPumpSourceFields::ExhaustAirMVHR,
+            HeatPumpSourceType::ExhaustAirMixed => {
                 let ext_air_ratio_list: Vec<_> = test_data_after_interpolation
                     .iter()
                     .filter_map(|datum| datum.eahp_mixed_ext_air_ratio)
@@ -2227,14 +2276,19 @@ impl HeatPump {
                     .copied()
                     .sum_with_accumulator::<Sum2<_>>()
                     / ext_air_ratio_list.len() as f64;
-                (
-                    eahp_mixed_max_temp,
-                    eahp_mixed_min_temp,
-                    Some(ext_air_ratio),
-                )
-            } else {
-                (None, None, None)
-            };
+
+                HeatPumpSourceFields::ExhaustAirMixed {
+                    eahp_mixed_min_temp: eahp_mixed_min_temp.ok_or_else(|| anyhow!("Missing eahp_mixed_min_temp when heat pump source type is ExhaustAirMixed"))?,
+                    eahp_mixed_max_temp: eahp_mixed_max_temp.ok_or_else(|| anyhow!("Missing eahp_mixed_max_temp when heat pump source type is ExhaustAirMixed"))?,
+                    ext_air_ratio
+                }
+            }
+            HeatPumpSourceType::WaterGround => HeatPumpSourceFields::WaterGround,
+            HeatPumpSourceType::WaterSurface => HeatPumpSourceFields::WaterSurface,
+            HeatPumpSourceType::HeatNetwork => HeatPumpSourceFields::HeatNetwork {
+                temp_distribution: temp_distribution_heat_network.ok_or_else(|| anyhow!("Missing temp_distribution_heat_network when heat pump source type is HeatNetwork"))?,
+            },
+        };
 
         let test_data = HeatPumpTestData::new(test_data_after_interpolation)?;
 
@@ -2301,10 +2355,10 @@ impl HeatPump {
             service_results,
             total_time_running_current_timestep_full_load,
             time_running_continuous,
-            source_type,
+            source_fields,
             sink_type,
             backup_ctrl,
-            time_delay_backup,
+            backup_ctrl_fields,
             time_constant_onoff_operation,
             temp_return_feed_max,
             temp_lower_op_limit,
@@ -2316,17 +2370,11 @@ impl HeatPump {
             power_standby,
             power_crankcase_heater_mode,
             power_off_mode,
-            power_max_backup: power_max_backup
-                .expect("A power_max_backup value was expected but not provided."),
-            temp_distribution_heat_network,
+            power_max_backup,
             energy_supply_heat_source,
             boiler,
-            cost_schedule_hybrid_hp,
             cost_schedule_metadata,
             volume_heated_all_services,
-            eahp_mixed_max_temp,
-            eahp_mixed_min_temp,
-            ext_air_ratio,
             buffer_tank,
             temp_internal_air_fn,
             energy_supply_heat_source_connections: Default::default(),
@@ -2345,7 +2393,7 @@ impl HeatPump {
     }
 
     pub fn source_is_exhaust_air(&self) -> bool {
-        self.source_type.is_exhaust_air()
+        HeatPumpSourceType::from(&self.source_fields).is_exhaust_air()
     }
 
     pub fn buffer_int_gains(&self) -> f64 {
@@ -2548,43 +2596,47 @@ impl HeatPump {
 
     /// Get source temp according to rules in CALCM-01 - DAHPSE - V2.0_DRAFT13, 3.1.1
     fn get_temp_source(&self, timestep: Timestep) -> f64 {
-        let temp_source = match self.source_type {
-            HeatPumpSourceType::Ground => {
+        let temp_source = match &self.source_fields {
+            HeatPumpSourceFields::Ground => {
                 let temp_ext = self.external_conditions.air_temp(timestep);
-                max_of_2(
-                    0.,
-                    min_of_2(8., temp_ext * 0.25806 + 2.8387),
-                )
+                max_of_2(0., min_of_2(8., temp_ext * 0.25806 + 2.8387))
             }
-            HeatPumpSourceType::OutsideAir => self.external_conditions.air_temp(timestep),
-            HeatPumpSourceType::ExhaustAirMEV => (self.temp_internal_air_fn)(),
-            HeatPumpSourceType::ExhaustAirMVHR => (self.temp_internal_air_fn)(),
-            HeatPumpSourceType::ExhaustAirMixed => {
+            HeatPumpSourceFields::OutsideAir => self.external_conditions.air_temp(timestep),
+            HeatPumpSourceFields::ExhaustAirMEV => (self.temp_internal_air_fn)(),
+            HeatPumpSourceFields::ExhaustAirMVHR => (self.temp_internal_air_fn)(),
+            HeatPumpSourceFields::ExhaustAirMixed {
+                eahp_mixed_min_temp,
+                eahp_mixed_max_temp,
+                ext_air_ratio,
+            } => {
                 let temp_ext = self.external_conditions.air_temp(timestep);
                 let temp_int = (self.temp_internal_air_fn)();
-                let ext_air_ratio = self.ext_air_ratio.expect("An ext_air_ratio is expected when the heat pump source type is ExhaustAirMixed");
+                let ext_air_ratio = *ext_air_ratio;
                 let temp_mixed = ext_air_ratio * temp_ext + (1. - ext_air_ratio) * temp_int;
-                if temp_ext > self.eahp_mixed_max_temp.expect("An eahp_mixed_max_temp is expected when the heat pump source type is ExhaustAirMixed") || temp_mixed < self.eahp_mixed_min_temp.expect("An eahp_mixed_min_temp is expected when the heat pump source type is ExhaustAirMixed") {
+                if temp_ext > *eahp_mixed_max_temp || temp_mixed < *eahp_mixed_min_temp {
                     temp_int
                 } else {
                     temp_mixed
                 }
             }
-            HeatPumpSourceType::WaterGround => {
+            HeatPumpSourceFields::WaterGround => {
                 // Where water is extracted from the ground and re-injected into the
                 // ground or discharged at the surface, the surface temperature is assumed
                 // to be constant and equal to the annual average air temperature.
-                self.external_conditions.air_temp_annual().expect("An annual air temp is expected to be accessible.")
+                self.external_conditions
+                    .air_temp_annual()
+                    .expect("An annual air temp is expected to be accessible.")
             }
-            HeatPumpSourceType::WaterSurface => {
+            HeatPumpSourceFields::WaterSurface => {
                 // Where water is extracted from surface water, such as rivers and lakes,
                 // it is assumed that this extraction does not substantively affect the
                 // average temperature of the water volume, thus it must have a sufficient
                 // thermal capacity. The source temperature is taken as the monthly air
                 // temperature.
-                self.external_conditions.air_temp_monthly(timestep.current_month_start_end_hours())
+                self.external_conditions
+                    .air_temp_monthly(timestep.current_month_start_end_hours())
             }
-            HeatPumpSourceType::HeatNetwork => self.temp_distribution_heat_network.expect("expected a temperature to be available for a heat network if this is the source type"),
+            HeatPumpSourceFields::HeatNetwork { temp_distribution } => *temp_distribution,
         };
 
         celsius_to_kelvin(temp_source)
@@ -2600,7 +2652,7 @@ impl HeatPump {
         temp_source: f64,
         design_flow_temp_op_cond: f64,
     ) -> Result<f64, BelowAbsoluteZeroError> {
-        if !matches!(self.source_type, HeatPumpSourceType::OutsideAir)
+        if !matches!(self.source_fields, HeatPumpSourceFields::OutsideAir)
             && !self.var_flow_temp_ctrl_during_test
         {
             self.test_data.average_capacity(design_flow_temp_op_cond)
@@ -2668,7 +2720,7 @@ impl HeatPump {
         temp_spread_correction: Option<TempSpreadCorrectionArg<'a>>,
         time_start: Option<f64>,
         emitters_data_for_buffer_tank: Option<BufferTankEmittersData>,
-        service_name: Option<&str>,
+        service_name: &str,
         simtime: Timestep,
     ) -> anyhow::Result<(f64, Option<BufferTankEmittersDataWithResult>)> {
         let timestep = self.simulation_timestep;
@@ -2686,10 +2738,7 @@ impl HeatPump {
             (self.buffer_tank.as_mut(), emitters_data_for_buffer_tank)
         {
             let buffer_tank_buffer_loss = buffer_tank.buffer_loss();
-            let buffer_tank_results = buffer_tank.calc_buffer_tank(
-                service_name.expect("A service name was expected to be available."),
-                emitters_data,
-            )?;
+            let buffer_tank_results = buffer_tank.calc_buffer_tank(service_name, emitters_data)?;
             let last_result = buffer_tank_results
                 .iter()
                 .last()
@@ -2705,8 +2754,8 @@ impl HeatPump {
             Default::default()
         };
 
-        let hp_cost_effective = match (&self.cost_schedule_hybrid_hp, &self.boiler) {
-            (Some(_), Some(boiler)) => {
+        let hp_cost_effective = match (&self.cost_schedule_metadata, &self.boiler) {
+            (Some(cost_schedule_metadata), Some(boiler)) => {
                 let cop_op_cond = self.cop_op_cond(
                     service_type,
                     temp_output,
@@ -2732,7 +2781,12 @@ impl HeatPump {
                     Some(timestep),
                     simtime,
                 )?;
-                self.is_heat_pump_cost_effective(cop_op_cond, boiler_eff, simtime)
+                self.is_heat_pump_cost_effective(
+                    cop_op_cond,
+                    boiler_eff,
+                    cost_schedule_metadata,
+                    simtime,
+                )
             }
             _ => true,
         };
@@ -2754,11 +2808,15 @@ impl HeatPump {
                 self.thermal_capacity_op_cond(temp_output, temp_source, design_flow_temp_op_cond)?
             };
 
-            match (
-                self.backup_ctrl,
-                self.backup_ctrl != HeatPumpBackupControlType::None
-                    && (self.backup_heater_delay_time_elapsed() || outside_operating_limits),
-            ) {
+            match (self.backup_ctrl, {
+                (if let HeatPumpBackupControlFields::TopUpOrSubstitute { time_delay_backup } =
+                    self.backup_ctrl_fields
+                {
+                    self.backup_heater_delay_time_elapsed(time_delay_backup)
+                } else {
+                    false
+                }) || outside_operating_limits
+            }) {
                 (HeatPumpBackupControlType::None, _) | (_, false) => power_max_hp * time_available,
                 (HeatPumpBackupControlType::TopUp, _) => {
                     let energy_max_backup = self.backup_energy_output_max(
@@ -2818,7 +2876,7 @@ impl HeatPump {
         };
 
         Ok(
-            if !matches!(self.source_type, HeatPumpSourceType::OutsideAir)
+            if !matches!(self.source_fields, HeatPumpSourceFields::OutsideAir)
                 && !self.var_flow_temp_ctrl_during_test
             {
                 temp_spread_correction_factor
@@ -2899,7 +2957,8 @@ impl HeatPump {
     }
 
     /// Check if backup heater is available or still in delay period
-    fn backup_heater_delay_time_elapsed(&self) -> bool {
+    // passing in time_delay_backup as this is only available conditionally, so forcing callers to have already checked that
+    fn backup_heater_delay_time_elapsed(&self, time_delay_backup: f64) -> bool {
         #[cfg(test)]
         {
             if let Some(whether) = self.canned_whether_delay {
@@ -2907,10 +2966,7 @@ impl HeatPump {
             }
         }
 
-        self.time_running_continuous
-            >= self
-                .time_delay_backup
-                .expect("time delay backup was expected to be set")
+        self.time_running_continuous >= time_delay_backup
     }
 
     /// Check if heat pump is outside operating limits
@@ -2928,15 +2984,12 @@ impl HeatPump {
         // maximum is within limits: a value within tolerance of the maximum is
         // treated as not above it. This both honours the inclusive limit and
         // stops the decision flipping on a last-bit difference between platforms.
-        let above_temp_return_feed_max = match self.sink_type {
-            HeatPumpSinkType::Water | HeatPumpSinkType::Glycol25 => {
-                let temp_return_feed_max = self
-                    .temp_return_feed_max
-                    .expect("a temp return feed max was expected to have been set");
+        let above_temp_return_feed_max = match self.temp_return_feed_max {
+            ExcludingSinkTypeAirField::SinkTypeOther(temp_return_feed_max) => {
                 temp_return_feed > temp_return_feed_max
                     && (temp_return_feed - temp_return_feed_max).abs() > 1e-10
             }
-            HeatPumpSinkType::Air => false,
+            _ => false,
         };
 
         below_min_ext_temp || above_temp_return_feed_max
@@ -2970,12 +3023,21 @@ impl HeatPump {
         )?;
 
         Ok(
-            if (matches!(self.backup_ctrl, HeatPumpBackupControlType::TopUp)
-                && self.backup_heater_delay_time_elapsed())
-                || (matches!(self.backup_ctrl, HeatPumpBackupControlType::Substitute)
-                    && self.backup_heater_delay_time_elapsed()
-                    && energy_max_backup > (thermal_capacity_op_cond * time_available))
-            {
+            if match (self.backup_ctrl, &self.backup_ctrl_fields) {
+                (
+                    HeatPumpBackupControlType::TopUp,
+                    HeatPumpBackupControlFields::TopUpOrSubstitute { time_delay_backup },
+                ) if self.backup_heater_delay_time_elapsed(*time_delay_backup) => true,
+                (
+                    HeatPumpBackupControlType::Substitute,
+                    HeatPumpBackupControlFields::TopUpOrSubstitute { time_delay_backup },
+                ) if self.backup_heater_delay_time_elapsed(*time_delay_backup)
+                    && energy_max_backup > (thermal_capacity_op_cond * time_available) =>
+                {
+                    true
+                }
+                _ => false,
+            } {
                 energy_output_required > thermal_capacity_op_cond * timestep
             } else {
                 false
@@ -2987,12 +3049,9 @@ impl HeatPump {
         &self,
         cop_op_cond: f64,
         boiler_eff: f64,
+        schedule_metadata: &CostScheduleMetadata, // use an explicit param here as this method can only be called when schedule_metadata is available
         simtime: Timestep,
     ) -> bool {
-        let schedule_metadata = self
-            .cost_schedule_metadata
-            .as_ref()
-            .expect("Cost schedule information expected to be available.");
         let schedule_index = simtime.time_series_idx(
             schedule_metadata.start_day,
             schedule_metadata.time_series_step,
@@ -3038,10 +3097,13 @@ impl HeatPump {
             simtime,
         )?;
 
-        let hp_not_cost_effective = if self.cost_schedule_hybrid_hp.is_some() {
+        let hp_not_cost_effective = if let (Some(cost_schedule_metadata), Some(boiler_eff)) =
+            (self.cost_schedule_metadata.as_ref(), boiler_eff)
+        {
             !self.is_heat_pump_cost_effective(
                 cop_op_cond,
-                boiler_eff.expect("Boiler efficiency expected."),
+                boiler_eff,
+                cost_schedule_metadata,
                 simtime,
             )
         } else {
@@ -3157,10 +3219,8 @@ impl HeatPump {
         let mut energy_output_required = energy_output_required;
         energy_output_required += heat_loss_buffer_kwh;
 
-        let mut temp_output = temp_output;
-        if temp_output.is_some() {
-            temp_output = Some(temp_output.unwrap() + flow_temp_increase_due_to_buffer);
-        }
+        let mut temp_output =
+            temp_output.map(|temp_output| temp_output + flow_temp_increase_due_to_buffer);
 
         let temp_spread_correction =
             temp_spread_correction.unwrap_or(TempSpreadCorrectionArg::Float(1.0));
@@ -3182,9 +3242,7 @@ impl HeatPump {
 
         let temp_source = self.get_temp_source(simtime);
         // From here onwards, output temp to be used is subject to the upper limit
-        if temp_output.is_some() {
-            temp_output = Some(min_of_2(temp_output.unwrap(), temp_limit_upper));
-        };
+        temp_output = temp_output.map(|temp_output| temp_output.min(temp_limit_upper));
 
         // Get thermal capacity and CoP at operating conditions
         let (thermal_capacity_op_cond, cop_op_cond) = if let Some(temp_output) = temp_output {
@@ -3289,9 +3347,13 @@ impl HeatPump {
         // Calculate energy delivered by backup heater
         let mut energy_delivered_backup = match (
             self.backup_ctrl,
-            self.backup_ctrl != HeatPumpBackupControlType::None
-                && !self.backup_heater_delay_time_elapsed()
-                && !use_backup_heater_only
+            (if let HeatPumpBackupControlFields::TopUpOrSubstitute { time_delay_backup } =
+                &self.backup_ctrl_fields
+            {
+                !self.backup_heater_delay_time_elapsed(*time_delay_backup)
+            } else {
+                false
+            }) && !use_backup_heater_only
                 || !service_on,
         ) {
             (HeatPumpBackupControlType::None, _) | (_, true) => 0.0,
@@ -3663,7 +3725,7 @@ impl HeatPump {
                 self.total_time_running_current_timestep_full_load
                     .fetch_add(
                         time_running_boiler
-                            .expect("hybrid_service_bool was true so value expected here"),
+                            .expect("we know this is a hybrid service so value expected here"),
                         Ordering::SeqCst,
                     );
             }
@@ -3817,7 +3879,7 @@ impl HeatPump {
                             time_available_for_current_service,
                             energy_delivered_hp_aggregated,
                         ) = space_service_aggregates
-                            .expect("Space service found but aggregates missing");
+                            .expect("Space service found but aggregates missing, though expected as service results are non-empty");
                         // TODO (from Python) Check that certain parameters are the same across all space heating services
                         let (load_ratio, load_ratio_continuous_min, hp_operating_in_onoff_mode) =
                             self.load_ratio_and_mode(
@@ -4286,7 +4348,7 @@ impl HeatPump {
                 [&("energy_delivered_H5".into(), Some("kWh".into()))]
                 .contains(&ResultParamValue::Empty)
             {
-                results_annual.get_mut(&service_name).unwrap().insert(
+                results_annual.get_mut(&service_name).expect("service_name was expected at this point to have been given an entry in results_annual").insert(
                     ("energy_delivered_H5".into(), Some("kWh".into())),
                     ResultParamValue::Empty,
                 );
@@ -4322,7 +4384,7 @@ impl HeatPump {
                 }
             }
 
-            self.calc_service_cop(results_annual.get_mut(&service_name).unwrap(), None);
+            self.calc_service_cop(results_annual.get_mut(&service_name).expect("service_name was expected at this point to have been given an entry in results_annual"), None);
         }
 
         // Calculate overall CoP for all services combined
@@ -4610,10 +4672,11 @@ impl AuxiliaryParameters {
 
 #[derive(Clone, Debug)]
 struct CostScheduleMetadata {
-    pub hp: Vec<f64>,
-    pub boiler: Vec<f64>,
-    pub start_day: u32,
-    pub time_series_step: f64,
+    hp: Vec<f64>,
+    boiler: Vec<f64>,
+    start_day: u32,
+    time_series_step: f64,
+    cost_schedule_hybrid_hp: BoilerCostScheduleHybrid,
 }
 
 impl TryFrom<&BoilerCostScheduleHybrid> for CostScheduleMetadata {
@@ -4625,6 +4688,7 @@ impl TryFrom<&BoilerCostScheduleHybrid> for CostScheduleMetadata {
             boiler: reject_nulls(expand_numeric_schedule(&cost_schedule.cost_schedule_boiler))?,
             start_day: cost_schedule.cost_schedule_start_day,
             time_series_step: cost_schedule.cost_schedule_time_series_step,
+            cost_schedule_hybrid_hp: cost_schedule.clone(),
         })
     }
 }
@@ -4778,10 +4842,14 @@ impl HeatPumpHotWaterOnly {
         let heat_exchanger_mismatch = if self.tank_is_integral {
             false
         } else {
-            self.heat_exchanger_surface_area_declared.is_none()
-                || self.heat_exchanger_surface_area.is_none()
-                || self.heat_exchanger_surface_area.unwrap()
-                    < self.heat_exchanger_surface_area_declared.unwrap()
+            if let (Some(surface_area_declared), Some(surface_area)) = (
+                self.heat_exchanger_surface_area_declared,
+                self.heat_exchanger_surface_area,
+            ) {
+                surface_area < surface_area_declared
+            } else {
+                true
+            }
         };
 
         let in_use_factor_mismatch = if self.tank_volume < self.tank_volume_declared
@@ -7699,7 +7767,7 @@ mod tests {
             simulation_time_for_heat_pump,
             None,
         );
-        heat_pump.source_type = HeatPumpSourceType::OutsideAir;
+        heat_pump.source_fields = HeatPumpSourceFields::OutsideAir;
 
         assert!(!heat_pump.source_is_exhaust_air());
     }
@@ -8682,7 +8750,7 @@ mod tests {
                         None,
                         None,
                         None,
-                        Some("hp_service"),
+                        "hp_service",
                         t_it
                     )
                     .unwrap()
@@ -8718,7 +8786,7 @@ mod tests {
                         None,
                         None,
                         None,
-                        Some("heat_pump_exhaust_service"),
+                        "heat_pump_exhaust_service",
                         t_it
                     )
                     .unwrap()
@@ -8775,7 +8843,7 @@ mod tests {
                     None,
                     None,
                     Some(emitters_data_for_buffer_tank),
-                    Some("boiler_service_space"),
+                    "boiler_service_space",
                     t_it,
                 )
                 .unwrap();
@@ -8859,7 +8927,7 @@ mod tests {
                     None,
                     None,
                     None,
-                    Some("boiler_service_space"),
+                    "boiler_service_space",
                     t_it,
                 )
                 .unwrap()
@@ -8938,7 +9006,7 @@ mod tests {
                     None,
                     None,
                     None,
-                    Some("boiler_service_space"),
+                    "boiler_service_space",
                     t_it,
                 )
                 .unwrap()
@@ -9181,7 +9249,18 @@ mod tests {
                 None,
             );
 
-            let result = heat_pump.lock().backup_heater_delay_time_elapsed();
+            let time_delay_backup =
+                if let HeatPumpBackupControlFields::TopUpOrSubstitute { time_delay_backup } =
+                    &heat_pump.lock().backup_ctrl_fields
+                {
+                    *time_delay_backup
+                } else {
+                    panic!("Unexpected backup control type (None)");
+                };
+
+            let result = heat_pump
+                .lock()
+                .backup_heater_delay_time_elapsed(time_delay_backup);
 
             assert_eq!(result, [false, true][t_idx]);
 
@@ -9246,6 +9325,9 @@ mod tests {
 
         heat_pump.sink_type = HeatPumpSinkType::Air;
 
+        // unlike Python, we need to also replace the temp_return_feed_max field as this is expected to be in lockstep with the sink type
+        heat_pump.temp_return_feed_max = ExcludingSinkTypeAirField::SinkTypeAir;
+
         assert!(!heat_pump.outside_operating_limits(
             350.,
             simulation_time_for_heat_pump.iter().current_iteration()
@@ -9265,7 +9347,7 @@ mod tests {
             None,
         );
         heat_pump.sink_type = HeatPumpSinkType::Water;
-        heat_pump.temp_return_feed_max = Some(300.);
+        heat_pump.temp_return_feed_max = ExcludingSinkTypeAirField::SinkTypeOther(300.);
 
         //  The source temperature in this fixture is within the lower limit, so the result
         // # reflects the return-feed-max check. Exactly at the max, and a fraction either side
@@ -9740,6 +9822,10 @@ mod tests {
         let result = heat_pump_with_cost_schedule.is_heat_pump_cost_effective(
             cop_op_cond,
             boiler_eff,
+            heat_pump_with_cost_schedule
+                .cost_schedule_metadata
+                .as_ref()
+                .unwrap(),
             simulation_time_for_heat_pump.iter().current_iteration(),
         );
 
@@ -9751,6 +9837,10 @@ mod tests {
         let result = heat_pump_with_cost_schedule.is_heat_pump_cost_effective(
             cop_op_cond,
             boiler_eff,
+            heat_pump_with_cost_schedule
+                .cost_schedule_metadata
+                .as_ref()
+                .unwrap(),
             simulation_time_for_heat_pump.iter().current_iteration(),
         );
 
