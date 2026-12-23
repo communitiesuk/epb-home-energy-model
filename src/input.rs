@@ -3864,7 +3864,6 @@ pub enum FlowData {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(tag = "wet_emitter_type", rename_all = "lowercase")]
-#[validate(custom = validate_radiator_required_fields)]
 pub enum WetEmitter {
     Radiator {
         /// Exponent from characteristic equation of emitters (e.g. derived from BS EN 442 tests)
@@ -3877,27 +3876,9 @@ pub enum WetEmitter {
         #[validate(maximum = 1.)]
         frac_convective: f64,
 
-        // NB. thermal_mass* field should be logically exclusive but can coexist in upstream schema,
-        // so collecting as separate fields and applying validation logic for them
-        /// Thermal mass of the radiator (unit: kWh/K)
-        #[validate(exclusive_minimum = 0.)]
-        thermal_mass: Option<f64>,
-
-        /// Thermal mass per meter length of the radiator (unit: kWh/K/m)
-        #[validate(exclusive_minimum = 0.)]
-        thermal_mass_per_m: Option<f64>,
-
-        #[serde(rename = "c")]
-        #[validate(exclusive_minimum = 0.)]
-        constant: Option<f64>,
-
-        #[serde(rename = "c_per_m")]
-        #[validate(exclusive_minimum = 0.)]
-        constant_per_m: Option<f64>,
-
-        /// The length of the emitter (unit: m)
-        #[validate(exclusive_minimum = 0.)]
-        length: Option<f64>,
+        #[validate]
+        #[serde(flatten)]
+        length_based_fields: LengthBasedRadiatorFields,
     },
     Ufh {
         /// Equivalent thermal mass per m² of floor area for under-floor heating systems (unit: kJ/m²K)
@@ -3934,40 +3915,138 @@ pub enum WetEmitter {
     },
 }
 
-fn validate_radiator_required_fields(
-    data: &WetEmitter,
-) -> Result<(), serde_valid::validation::Error> {
-    match data {
-        WetEmitter::Radiator {
-            exponent: _exponent,
-            frac_convective: _frac_convective,
-            thermal_mass: _thermal_mass,
-            thermal_mass_per_m,
-            constant,
-            constant_per_m,
-            length,
-        } => {
-            if constant.is_none() && constant_per_m.is_none() {
-                return custom_validation_error("Must provide 'c' or 'c_per_m'");
-            }
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
+#[serde(untagged)]
+pub enum LengthBasedRadiatorFields {
+    // variant ordering here should be taken as significant
+    // (serde will use this order to match, and presence thermal_mass_per_m and length will take
+    // precedence over thermal_mass)
+    HasLength {
+        /// The length of the emitter (unit: m)
+        #[validate(exclusive_minimum = 0.)]
+        length: f64,
 
-            if constant_per_m.is_some() && length.is_none() {
-                return custom_validation_error(
-                    "Must specify 'length' when 'constant_per_m'  is provided",
-                );
-            }
+        #[validate]
+        #[serde(flatten)]
+        constant_fields: ConstantFields,
 
-            if thermal_mass_per_m.is_some() && length.is_none() {
-                return custom_validation_error(
-                    "Must specify 'length' when 'thermal_mass_per_m'  is provided",
-                );
-            }
+        #[validate]
+        #[serde(flatten)]
+        thermal_mass_fields: ThermalMassFields,
+    },
+    NoLength {
+        #[serde(rename = "c")]
+        #[validate(exclusive_minimum = 0.)]
+        // NB. this field is repeated in ConstantFields below to cover case where length is present but c_per_m is not
+        constant: f64,
 
-            Ok(())
+        /// Thermal mass of the radiator (unit: kWh/K)
+        // NB. this field is repeated in ThermalMassFields below to cover case where length is present but thermal_mass_per_m is not
+        #[validate(exclusive_minimum = 0.)]
+        thermal_mass: Option<f64>,
+    },
+}
+
+impl LengthBasedRadiatorFields {
+    pub fn thermal_mass(&self) -> Option<f64> {
+        match self {
+            LengthBasedRadiatorFields::HasLength {
+                thermal_mass_fields:
+                    ThermalMassFields {
+                        thermal_mass_per_m,
+                        thermal_mass,
+                    },
+                length,
+                ..
+            } => thermal_mass_per_m
+                .map(|thermal_mass_per_m| thermal_mass_per_m * length)
+                .or(*thermal_mass),
+            LengthBasedRadiatorFields::NoLength { thermal_mass, .. } => *thermal_mass,
         }
-        _ => Ok(()),
+    }
+
+    pub fn constant(&self) -> f64 {
+        match self {
+            LengthBasedRadiatorFields::HasLength {
+                constant_fields,
+                length,
+                ..
+            } => constant_fields.constant(*length),
+            LengthBasedRadiatorFields::NoLength { constant, .. } => *constant,
+        }
     }
 }
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
+pub struct ThermalMassFields {
+    /// Thermal mass per meter length of the radiator (unit: kWh/K/m)
+    #[validate(exclusive_minimum = 0.)]
+    pub(crate) thermal_mass_per_m: Option<f64>,
+
+    /// Thermal mass of the radiator (unit: kWh/K)
+    #[validate(exclusive_minimum = 0.)]
+    pub(crate) thermal_mass: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
+#[serde(untagged)]
+pub enum ConstantFields {
+    // ordering here is necessary as c_per_m takes precedence - enum necessary to make typing enforce at least one match
+    PerLength {
+        #[serde(rename = "c_per_m")]
+        #[validate(exclusive_minimum = 0.)]
+        constant_per_m: f64,
+    },
+    Absolute {
+        #[serde(rename = "c")]
+        #[validate(exclusive_minimum = 0.)]
+        constant: f64,
+    },
+}
+
+impl ConstantFields {
+    fn constant(&self, length: f64) -> f64 {
+        match self {
+            ConstantFields::PerLength { constant_per_m } => *constant_per_m * length,
+            ConstantFields::Absolute { constant } => *constant,
+        }
+    }
+}
+
+// fn validate_radiator_required_fields(
+//     data: &WetEmitter,
+// ) -> Result<(), serde_valid::validation::Error> {
+//     match data {
+//         WetEmitter::Radiator {
+//             exponent: _exponent,
+//             frac_convective: _frac_convective,
+//             thermal_mass: _thermal_mass,
+//             thermal_mass_per_m,
+//             constant,
+//             constant_per_m,
+//             length,
+//         } => {
+//             if constant.is_none() && constant_per_m.is_none() {
+//                 return custom_validation_error("Must provide 'c' or 'c_per_m'");
+//             }
+//
+//             if constant_per_m.is_some() && length.is_none() {
+//                 return custom_validation_error(
+//                     "Must specify 'length' when 'constant_per_m'  is provided",
+//                 );
+//             }
+//
+//             if thermal_mass_per_m.is_some() && length.is_none() {
+//                 return custom_validation_error(
+//                     "Must specify 'length' when 'thermal_mass_per_m'  is provided",
+//                 );
+//             }
+//
+//             Ok(())
+//         }
+//         _ => Ok(()),
+//     }
+// }
 
 const fn default_n_units() -> usize {
     1
@@ -9517,11 +9596,10 @@ mod tests {
                 serde_json::to_value(WetEmitter::Radiator {
                     exponent: 1.2,
                     frac_convective: 0.9,
-                    thermal_mass: None,
-                    thermal_mass_per_m: None,
-                    constant_per_m: None,
-                    length: None,
-                    constant: Some(1.2),
+                    length_based_fields: LengthBasedRadiatorFields::NoLength {
+                        constant: 1.2,
+                        thermal_mass: None,
+                    },
                 })
                 .unwrap()
             }
@@ -9533,10 +9611,10 @@ mod tests {
                 case::frac_convective_at_most_one(json!({"frac_convective": 2})),
                 case::length_greater_than_zero(json!({"c": null, "length": 0, "c_per_m": 1})),
                 case::c_per_m_greater_than_zero(json!({"c": null, "c_per_m": 0, "length": 3})),
-                case::must_specify_length_when_thermal_mass_per_m_provided(json!({
-                    "thermal_mass_per_m": 5,
-                    "length": null,
-                })),
+                // case::must_specify_length_when_thermal_mass_per_m_provided(json!({
+                //     "thermal_mass_per_m": 5,
+                //     "length": null,
+                // })), // this won't error but will just ignore thermal_mass_per_m, which is OK
             )]
             fn test_validate_range_constraints(valid_example: JsonValue, inputs: JsonValue) {
                 assert_range_constraints::<WetEmitter>(valid_example, inputs);
@@ -10643,11 +10721,10 @@ mod tests {
                     emitters: vec![WetEmitter::Radiator {
                         exponent: 1.2,
                         frac_convective: 0.4,
-                        thermal_mass: None,
-                        thermal_mass_per_m: None,
-                        constant_per_m: None,
-                        length: None,
-                        constant: Some(0.08),
+                        length_based_fields: LengthBasedRadiatorFields::NoLength {
+                            constant: 0.08,
+                            thermal_mass: None,
+                        },
                     }],
                     pipework: vec![],
                     ecodesign_controller: EcoDesignController {

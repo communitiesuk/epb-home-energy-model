@@ -3151,8 +3151,14 @@ impl HeatBatteryPcm {
                                 .collect(),
                         );
                     }
+
                     // Append each element to the respective label.
-                    for (label, result) in labels.as_ref().unwrap().iter().zip(param_values) {
+                    for (label, result) in labels
+                        .as_ref()
+                        .expect("`labels` is logically always expected to be set at this point")
+                        .iter()
+                        .zip(param_values)
+                    {
                         results_per_timestep["auxiliary"]
                             .entry((label.clone(), param_unit.map(Into::into)))
                             .or_default()

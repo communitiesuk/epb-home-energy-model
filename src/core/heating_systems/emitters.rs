@@ -52,7 +52,7 @@ pub fn convert_flow_to_return_temp(flow_temp_celsius: f64) -> f64 {
 #[derive(Educe)]
 #[educe(Debug)]
 pub(crate) struct Emitters {
-    thermal_mass: Option<f64>,
+    thermal_mass: ExcludingFancoilField<f64>,
     emitters: Vec<Arc<WetEmitter>>,
     pipework_list: Vec<Pipework>,
     temp_diff_emit_dsgn: f64,
@@ -64,11 +64,7 @@ pub(crate) struct Emitters {
     variable_flow_data: VariableFlowData,
     bypass_fraction_recirculated: f64,
     design_flow_temp: f64,
-    ecodesign_controller_class: EcoDesignControllerClass,
-    min_outdoor_temp: Option<f64>,
-    max_outdoor_temp: Option<f64>,
-    min_flow_temp: Option<f64>,
-    max_flow_temp: Option<f64>,
+    ecodesign_controller_fields: Option<EcoDesignControllerFields2367>,
     temp_emitter_prev: AtomicF64,
     target_flow_temp: AtomicF64, // In Python this is set from inside demand energy and does not exist before then
     output_detailed_results: bool,
@@ -145,6 +141,21 @@ impl WetEmitter {
             WetEmitter::Fancoil { .. } => bail!("Fancoil emitters do not have a n value"),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ExcludingFancoilField<T: Clone + Copy + Debug> {
+    FancoilOnly,
+    HasNonFancoilEmitters(T),
+}
+
+#[derive(Clone, Copy, Debug)]
+/// The fields provided when ecodesign controller class is II, III, VI, or VII
+struct EcoDesignControllerFields2367 {
+    min_outdoor_temp: f64,
+    max_outdoor_temp: f64,
+    min_flow_temp: f64,
+    max_flow_temp: f64,
 }
 
 impl Emitters {
@@ -229,23 +240,28 @@ impl Emitters {
             bail!("design_flow_rate is required if variable_flow is false")
         };
         let bypass_fraction_recirculated = bypass_fraction_recirculated.unwrap_or(0.0);
-        let ecodesign_controller_class = ecodesign_controller.ecodesign_control_class;
-        let (min_outdoor_temp, max_outdoor_temp, min_flow_temp, max_flow_temp) = if matches!(
-            ecodesign_controller_class,
+
+        let EcoDesignController {
+            ecodesign_control_class,
+            min_outdoor_temp,
+            max_outdoor_temp,
+            min_flow_temp,
+        } = ecodesign_controller;
+
+        let ecodesign_controller_fields = matches!(
+            ecodesign_control_class,
             EcoDesignControllerClass::ClassII
                 | EcoDesignControllerClass::ClassIII
                 | EcoDesignControllerClass::ClassVI
                 | EcoDesignControllerClass::ClassVII
-        ) {
-            (
-                ecodesign_controller.min_outdoor_temp,
-                ecodesign_controller.max_outdoor_temp,
-                ecodesign_controller.min_flow_temp,
-                Some(design_flow_temp),
-            )
-        } else {
-            (None, None, None, None)
-        };
+        ).then(|| {
+            anyhow::Ok(EcoDesignControllerFields2367 {
+                min_outdoor_temp: min_outdoor_temp.ok_or_else(|| anyhow::anyhow!("`min_outdoor_temp` is required for emitters when `ecodesign_controller_class` is II, III, VI, or VII"))?,
+                max_outdoor_temp: max_outdoor_temp.ok_or_else(|| anyhow::anyhow!("`max_outdoor_temp` is required for emitters when `ecodesign_controller_class` is II, III, VI, or VII"))?,
+                min_flow_temp: min_flow_temp.ok_or_else(|| anyhow::anyhow!("`min_flow_temp` is required for emitters when `ecodesign_control_class` is II, III, VI, or VII"))?,
+                max_flow_temp: design_flow_temp,
+            })
+        }).transpose()?;
 
         let floor_area = zone.area();
         let mut total_emitter_floor_area: f64 = Default::default();
@@ -263,28 +279,19 @@ impl Emitters {
             if let WetEmitterInput::Radiator {
                 exponent: n,
                 frac_convective,
-                thermal_mass: emitter_thermal_mass,
-                thermal_mass_per_m: emitter_thermal_mass_per_m,
-                constant,
-                constant_per_m,
-                length,
+                length_based_fields,
+                // thermal_mass: emitter_thermal_mass,
+                // thermal_mass_per_m: emitter_thermal_mass_per_m,
+                // constant,
+                // constant_per_m,
+                // length,
             } = emitter
             {
                 // three cases here: either thermal_mass, thermal_mass_per_m with a length, or no thermal_mass at all
-                let emitter_thermal_mass = match emitter_thermal_mass_per_m {
-                    Some(emitter_thermal_mass_per_m) => Some(
-                        emitter_thermal_mass_per_m
-                            * length
-                                .expect("length must be specified when using thermal_mass_per_m"),
-                    ),
-                    None => *emitter_thermal_mass,
-                };
+                let emitter_thermal_mass = length_based_fields.thermal_mass();
 
                 // we should have either constant or constant_per_m with a length
-                let constant = match constant_per_m {
-                    Some(constant_per_m) => constant_per_m * length.unwrap(),
-                    None => constant.unwrap(),
-                };
+                let constant = length_based_fields.constant();
 
                 if let Some(emitter_thermal_mass) = emitter_thermal_mass {
                     thermal_mass = Some(thermal_mass.unwrap_or(0.) + emitter_thermal_mass);
@@ -419,7 +426,7 @@ impl Emitters {
 
                         thermal_mass = Some(
                             thermal_mass
-                                .expect("thermal_mass expected to be set for non fancoil emitters")
+                                .expect("thermal_mass expected to be set if there is at least one non fancoil emitter, and this model should not be created with no emitters")
                                 + pw_thermal_mass,
                         );
 
@@ -467,6 +474,16 @@ impl Emitters {
             bail!("Only one fancoil specification can be defined, and it must be the sole emitter type for the zone");
         }
 
+        // collate thermal_mass to explicit take into account whether there is a fancoil or other types
+        let thermal_mass =
+            if fancoil.is_some() {
+                ExcludingFancoilField::FancoilOnly
+            } else {
+                ExcludingFancoilField::HasNonFancoilEmitters(thermal_mass.expect(
+                    "Thermal mass was expected to have been resolved for non-fancoil emitters",
+                ))
+            };
+
         Ok(Self {
             thermal_mass,
             emitters: model_emitters,
@@ -479,11 +496,7 @@ impl Emitters {
             variable_flow_data,
             bypass_fraction_recirculated,
             design_flow_temp,
-            ecodesign_controller_class,
-            min_outdoor_temp,
-            max_outdoor_temp,
-            min_flow_temp,
-            max_flow_temp,
+            ecodesign_controller_fields,
             temp_emitter_prev: initial_temp.into(),
             target_flow_temp: 20.0.into(), // initial value, though expected to be updated before being used
             output_detailed_results,
@@ -639,44 +652,41 @@ impl Emitters {
     }
 
     pub(crate) fn temp_flow_return(&self, timestep: Timestep) -> (f64, f64) {
-        let flow_temp = match self.ecodesign_controller_class {
-            EcoDesignControllerClass::ClassII
-            | EcoDesignControllerClass::ClassIII
-            | EcoDesignControllerClass::ClassVI
-            | EcoDesignControllerClass::ClassVII => {
-                // A heater flow temperature control that varies the flow temperature of
-                // water leaving the heat dependant upon prevailing outside temperature
-                // and selected weather compensation curve.
-                //
-                // They feature provision for manual adjustment of the weather
-                // compensation curves and therby introduce a technical risk that optimal
-                // minimised flow temperatures are not always achieved.
+        // matches implicitly against classes II, III, VI, and VII
+        let flow_temp = if let Some(EcoDesignControllerFields2367 {
+            min_outdoor_temp,
+            max_outdoor_temp,
+            min_flow_temp,
+            max_flow_temp,
+        }) = self.ecodesign_controller_fields
+        {
+            // A heater flow temperature control that varies the flow temperature of
+            // water leaving the heat dependant upon prevailing outside temperature
+            // and selected weather compensation curve.
+            //
+            // They feature provision for manual adjustment of the weather
+            // compensation curves and therby introduce a technical risk that optimal
+            // minimised flow temperatures are not always achieved.
 
-                // use weather temperature at the timestep
-                let outside_temp = self.external_conditions.air_temp(timestep);
+            // use weather temperature at the timestep
+            let outside_temp = self.external_conditions.air_temp(timestep);
 
-                let min_flow_temp = self.min_flow_temp.unwrap();
-                let max_flow_temp = self.max_flow_temp.unwrap();
-                let min_outdoor_temp = self.min_outdoor_temp.unwrap();
-                let max_outdoor_temp = self.max_outdoor_temp.unwrap();
-
-                // set outdoor and flow temp limits for weather compensation curve
-                if outside_temp < min_outdoor_temp {
-                    max_flow_temp
-                } else if outside_temp > max_outdoor_temp {
-                    min_flow_temp
-                } else {
-                    // Interpolate
-                    // Note: A previous version used numpy interpolate, but this
-                    //        seemed to be giving incorrect results, so interpolation
-                    //        is implemented manually here.
-                    min_flow_temp
-                        + (outside_temp - max_outdoor_temp)
-                            * ((max_flow_temp - min_flow_temp)
-                                / (min_outdoor_temp - max_outdoor_temp))
-                }
+            // set outdoor and flow temp limits for weather compensation curve
+            if outside_temp < min_outdoor_temp {
+                max_flow_temp
+            } else if outside_temp > max_outdoor_temp {
+                min_flow_temp
+            } else {
+                // Interpolate
+                // Note: A previous version used numpy interpolate, but this
+                //        seemed to be giving incorrect results, so interpolation
+                //        is implemented manually here.
+                min_flow_temp
+                    + (outside_temp - max_outdoor_temp)
+                        * ((max_flow_temp - min_flow_temp) / (min_outdoor_temp - max_outdoor_temp))
             }
-            _ => self.design_flow_temp,
+        } else {
+            self.design_flow_temp
         };
 
         // NOTE Python uses math.isclose here with a relative tolerance which will be slightly different
@@ -746,6 +756,7 @@ impl Emitters {
     pub(crate) fn func_temp_emitter_change_rate(
         &self,
         power_input: f64,
+        thermal_mass: f64,
     ) -> impl Fn(f64, &[f64; 1]) -> [f64; 1] {
         /*
             Differential eqn for change rate of emitter temperature, to be solved iteratively
@@ -784,23 +795,22 @@ impl Emitters {
         */
 
         let c_n_pairs = self.extract_c_n_pairs();
-        let thermal_mass = self.thermal_mass;
 
         Self::func_temp_emitter_change_rate_pure(c_n_pairs, thermal_mass, power_input)
     }
 
     fn func_temp_emitter_change_rate_pure(
         c_n_pairs: Arc<[(f64, f64)]>,
-        thermal_mass: Option<f64>,
+        thermal_mass: f64,
         power_input: f64,
     ) -> impl Fn(f64, &[f64; 1]) -> [f64; 1] {
         move |_t, temp_diff: &[f64; 1]| -> [f64; 1] {
             [(power_input
                 - c_n_pairs
-                .iter()
-                .map(|&(c, n)| c * 0_f64.max(temp_diff[0]).powf(n))
-                .sum_with_accumulator::<Sum2<_>>())
-                / thermal_mass.expect("thermal_mass is expected to be set when func_temp_emitter_change_rate is called")]
+                    .iter()
+                    .map(|&(c, n)| c * 0_f64.max(temp_diff[0]).powf(n))
+                    .sum_with_accumulator::<Sum2<_>>())
+                / thermal_mass]
         }
     }
 
@@ -813,9 +823,9 @@ impl Emitters {
         temp_rm: f64,
         power_input: f64,
         temp_emitter_max: Option<f64>,
+        thermal_mass: f64, // passing as explicit param as it is expected that this is available at calling point
     ) -> anyhow::Result<(f64, Option<f64>)> {
         let c_n_pairs = self.extract_c_n_pairs();
-        let thermal_mass = self.thermal_mass;
 
         Self::temp_emitter_pure(
             c_n_pairs,
@@ -831,7 +841,7 @@ impl Emitters {
 
     fn temp_emitter_pure(
         c_n_pairs: Arc<[(f64, f64)]>,
-        thermal_mass: Option<f64>,
+        thermal_mass: f64,
         time_start: f64,
         time_end: f64,
         temp_emitter_start: f64,
@@ -1060,12 +1070,12 @@ impl Emitters {
         // on the lower of the two.
 
         // Calculate extra energy required for emitters to reach temp required
-        let energy_req_to_warm_emitters = if self.fancoil.as_ref().is_some() {
-            0.0
-        } else {
-            self.thermal_mass
-                .expect("thermal_mass expected for emitters that are not fancoils")
-                * (temp_emitter_req - temp_emitter_heating_start)
+        // (matching on thermal mass variants is logically same as checking for fancoil)
+        let energy_req_to_warm_emitters = match self.thermal_mass {
+            ExcludingFancoilField::FancoilOnly => 0.0,
+            ExcludingFancoilField::HasNonFancoilEmitters(thermal_mass) => {
+                thermal_mass * (temp_emitter_req - temp_emitter_heating_start)
+            }
         };
 
         // Calculate energy input required to meet energy demand
@@ -1130,10 +1140,12 @@ impl Emitters {
                 (Default::default(), None)
             };
 
-        let (energy_req_from_heat_source_max, temp_emitter_max_is_final_temp) =
-            if self.fancoil.is_some() {
-                (energy_req_from_heat_source, true)
-            } else {
+        // picking thermal_mass variant is logical equivalent of picking between fancoil and non-fancoil emitters
+        let (energy_req_from_heat_source_max, temp_emitter_max_is_final_temp) = match self
+            .thermal_mass
+        {
+            ExcludingFancoilField::FancoilOnly => (energy_req_from_heat_source, true),
+            ExcludingFancoilField::HasNonFancoilEmitters(thermal_mass) => {
                 // Radiators and/or UFH
                 // Calculate time to reach max. emitter temp at max heat source output
                 let power_output_max_min = energy_provided_by_heat_source_max_min / timestep_length;
@@ -1145,6 +1157,7 @@ impl Emitters {
                     temp_rm_prev,
                     power_output_max_min,
                     Some(temp_emitter_max),
+                    thermal_mass,
                 )?;
 
                 let (time_in_warmup_cooldown_phase, temp_emitter_max_reached) =
@@ -1185,7 +1198,8 @@ impl Emitters {
                     energy_req_from_heat_source_max,
                     temp_emitter_max_is_final_temp,
                 )
-            };
+            }
+        };
 
         // Total energy input req from heat source is therefore lower of:
         // - energy output required to meet space heating demand
@@ -1205,9 +1219,9 @@ impl Emitters {
         &self,
         time_cooldown: f64,
         [timestep, energy_demand, temp_rm_prev]: [f64; 3],
+        thermal_mass: f64, // passing as explicit param as it is expected thermal mass is available in caller's context
     ) -> anyhow::Result<f64> {
         let c_n_pairs = self.extract_c_n_pairs();
-        let thermal_mass = self.thermal_mass;
         let temp_emitter_prev = self.temp_emitter_prev();
 
         Self::energy_surplus_during_cooldown_pure(
@@ -1221,7 +1235,7 @@ impl Emitters {
 
     fn energy_surplus_during_cooldown_pure(
         c_n_pairs: Arc<[(f64, f64)]>,
-        thermal_mass: Option<f64>,
+        thermal_mass: f64,
         temp_emitter_prev: f64,
         time_cooldown: f64,
         [timestep, energy_demand, temp_rm_prev]: [f64; 3],
@@ -1236,9 +1250,8 @@ impl Emitters {
             0.0, // no heat from heat source during initial cool-down
             None,
         )?;
-        let energy_released_from_emitters = thermal_mass
-            .expect("thermal_mass expected to be set when calling energy_surplus_during_cooldown")
-            * (temp_emitter_prev - time_emitter_no_heat_input);
+        let energy_released_from_emitters =
+            thermal_mass * (temp_emitter_prev - time_emitter_no_heat_input);
         let energy_demand_cooldown = energy_demand * time_cooldown / timestep;
 
         let result = energy_released_from_emitters - energy_demand_cooldown;
@@ -1257,6 +1270,7 @@ impl Emitters {
         energy_demand: f64,
         temp_emitter_req: f64,
         temp_rm_prev: f64,
+        thermal_mass: f64, // passing as explicit param as expected this value is available in caller context
         timestep: f64,
     ) -> anyhow::Result<(f64, f64)> {
         let temp_emitter_prev = self.temp_emitter_prev();
@@ -1276,7 +1290,6 @@ impl Emitters {
             // is not the result we are seeking (unless no other exists)
 
             let c_n_pairs = self.extract_c_n_pairs();
-            let thermal_mass = self.thermal_mass;
             let temp_emitter_prev = self.temp_emitter_prev();
             let root_func = Box::new(move |time_cooldown, args| {
                 let c_n_pairs = c_n_pairs.clone();
@@ -1302,6 +1315,7 @@ impl Emitters {
                 temp_rm_prev,
                 0.0, // No heat from heat source during initial cool-down
                 None,
+                thermal_mass,
             )?;
 
             (time_heating_start, time_emitter_heating_start)
@@ -1402,84 +1416,93 @@ impl Emitters {
             }
             (0.0, self.temp_emitter_prev(), 0.0, false, 0.0)
         } else {
-            let (time_heating_start, temp_emitter_heating_start, fan_energy_kwh) =
-                if let Some(WetEmitter::Fancoil {
+            let (time_heating_start, temp_emitter_heating_start, fan_energy_kwh) = if let Some(
+                WetEmitter::Fancoil {
                     n_units,
                     temperature_data,
                     fan_power_data,
                     ..
-                }) = self.fancoil.as_ref().map(|f| f.as_ref())
-                {
-                    let n_units = *n_units as f64;
-                    let delta_t_fancoil = temp_emitter_max - temp_rm_prev;
+                },
+            ) =
+                self.fancoil.as_ref().map(|f| f.as_ref())
+            {
+                let n_units = *n_units as f64;
+                let delta_t_fancoil = temp_emitter_max - temp_rm_prev;
 
-                    // Removing pipework internal distribution losses in space from energy demand to be delivered by fancoil
-                    let pw_heat_loss = self.pipework_list.iter().fold(0., |acc, pw| {
-                        acc + pw.calculate_steady_state_heat_loss(temp_flow_target, temp_rm_prev)
-                            * timestep
-                            / WATTS_PER_KILOWATT as f64
-                    });
-                    energy_demand -= pw_heat_loss;
+                // Removing pipework internal distribution losses in space from energy demand to be delivered by fancoil
+                let pw_heat_loss = self.pipework_list.iter().fold(0., |acc, pw| {
+                    acc + pw.calculate_steady_state_heat_loss(temp_flow_target, temp_rm_prev)
+                        * timestep
+                        / WATTS_PER_KILOWATT as f64
+                });
+                energy_demand -= pw_heat_loss;
 
-                    let power_req_from_fan_coil = energy_demand / n_units / timestep;
-                    let (
-                        power_delivered_by_fancoil,
-                        fan_power_single_unit,
-                        fraction_timestep_running,
-                    ) = self.fancoil_output(
+                let power_req_from_fan_coil = energy_demand / n_units / timestep;
+                let (power_delivered_by_fancoil, fan_power_single_unit, fraction_timestep_running) =
+                    self.fancoil_output(
                         delta_t_fancoil,
                         temperature_data,
                         fan_power_data,
                         power_req_from_fan_coil,
                     );
-                    // Adding back pipework internal distribution losses to power required from heat source
-                    let power_req_from_heat_source =
-                        (power_delivered_by_fancoil - fan_power_single_unit) * n_units
-                            + pw_heat_loss / timestep;
-                    let fan_power = fan_power_single_unit * n_units;
-                    energy_demand = (power_req_from_heat_source + fan_power) * timestep;
-                    let fan_energy_kwh = fan_power / WATTS_PER_KILOWATT as f64
-                        * timestep
-                        * fraction_timestep_running;
-                    if update_heat_source_state {
-                        if let Some(conn) = self.energy_supply_fan_coil_conn.as_ref() {
-                            conn.demand_energy(fan_energy_kwh, simtime.index);
-                        }
+                // Adding back pipework internal distribution losses to power required from heat source
+                let power_req_from_heat_source =
+                    (power_delivered_by_fancoil - fan_power_single_unit) * n_units
+                        + pw_heat_loss / timestep;
+                let fan_power = fan_power_single_unit * n_units;
+                energy_demand = (power_req_from_heat_source + fan_power) * timestep;
+                let fan_energy_kwh =
+                    fan_power / WATTS_PER_KILOWATT as f64 * timestep * fraction_timestep_running;
+                if update_heat_source_state {
+                    if let Some(conn) = self.energy_supply_fan_coil_conn.as_ref() {
+                        conn.demand_energy(fan_energy_kwh, simtime.index);
                     }
+                }
 
-                    // Emitters (fancoils) don't have a warning up or cooling down period:
-                    let time_heating_start = 0.0;
-                    let temp_emitter_heating_start = self.temp_emitter_prev();
+                // Emitters (fancoils) don't have a warning up or cooling down period:
+                let time_heating_start = 0.0;
+                let temp_emitter_heating_start = self.temp_emitter_prev();
 
-                    (
-                        time_heating_start,
-                        temp_emitter_heating_start,
-                        fan_energy_kwh,
-                    )
+                (
+                    time_heating_start,
+                    temp_emitter_heating_start,
+                    fan_energy_kwh,
+                )
+            } else {
+                let fan_energy_kwh = 0.;
+
+                // in this context emitter is not a fancoil, so thermal_mass will always resolve to a number here
+                let thermal_mass = if let ExcludingFancoilField::HasNonFancoilEmitters(
+                    thermal_mass,
+                ) = self.thermal_mass
+                {
+                    thermal_mass
                 } else {
-                    let fan_energy_kwh = 0.;
-                    // Emitters (radiators and ufh) warming up or cooling down to a target temperature:
-                    // - First we calculate the time taken for the emitters to cool
-                    //   before the heating system activates, and the temperature that
-                    //   the emitters reach at this time. Note that the emitters will
-                    //   cool to below the target temperature so that the total heat
-                    //   output in this cooling period matches the demand accumulated so
-                    //   far in the timestep (assumed to be proportional to the fraction
-                    //   of the timestep that has elapsed)
-                    let (time_heating_start, temp_emitter_heating_start) = self
-                        .calc_emitter_cooldown(
-                            energy_demand,
-                            temp_emitter_req,
-                            temp_rm_prev,
-                            timestep,
-                        )?;
-
-                    (
-                        time_heating_start,
-                        temp_emitter_heating_start,
-                        fan_energy_kwh,
-                    )
+                    panic!("thermal_mass should always resolve to a number in this context as emitter is not a fancoil")
                 };
+
+                // Emitters (radiators and ufh) warming up or cooling down to a target temperature:
+                // - First we calculate the time taken for the emitters to cool
+                //   before the heating system activates, and the temperature that
+                //   the emitters reach at this time. Note that the emitters will
+                //   cool to below the target temperature so that the total heat
+                //   output in this cooling period matches the demand accumulated so
+                //   far in the timestep (assumed to be proportional to the fraction
+                //   of the timestep that has elapsed)
+                let (time_heating_start, temp_emitter_heating_start) = self.calc_emitter_cooldown(
+                    energy_demand,
+                    temp_emitter_req,
+                    temp_rm_prev,
+                    thermal_mass,
+                    timestep,
+                )?;
+
+                (
+                    time_heating_start,
+                    temp_emitter_heating_start,
+                    fan_energy_kwh,
+                )
+            };
 
             // Then, we calculate the energy required from the heat source in
             // the remaining part of the timestep - (full timestep for fancoils)
@@ -1528,53 +1551,52 @@ impl Emitters {
             simtime,
         )?;
 
-        let energy_released_from_emitters = if self.fancoil.is_some() {
-            energy_provided_by_heat_source + fan_energy_kwh
-        } else {
-            // Calculate emitter temperature achieved at end of timestep.
-            // Do not allow emitter temp to rise above maximum
-            // Do not allow emitter temp to fall below room temp
-            let temp_emitter = if temp_emitter_max_is_final_temp {
-                temp_emitter_max
-            } else {
-                let power_provided_by_heat_source =
-                    energy_provided_by_heat_source / (timestep - time_heating_start);
-                let (mut temp_emitter, time_temp_target_reached) = self.temp_emitter(
-                    time_heating_start,
-                    timestep,
-                    temp_emitter_heating_start,
-                    temp_rm_prev,
-                    power_provided_by_heat_source,
-                    Some(temp_emitter_req),
-                )?;
-                // If target emitter temperature is reached on warm-up, assume that
-                // this is maintained to the end of the timestep. This accounts for
-                // overshoot and stabilisation without having to model it explicitly
-                if temp_emitter_heating_start < temp_emitter_req
-                    && time_temp_target_reached.is_some()
-                {
-                    temp_emitter = temp_emitter_req;
+        let energy_released_from_emitters = match self.thermal_mass {
+            ExcludingFancoilField::FancoilOnly => energy_provided_by_heat_source + fan_energy_kwh,
+            ExcludingFancoilField::HasNonFancoilEmitters(thermal_mass) => {
+                // Calculate emitter temperature achieved at end of timestep.
+                // Do not allow emitter temp to rise above maximum
+                // Do not allow emitter temp to fall below room temp
+                let temp_emitter = if temp_emitter_max_is_final_temp {
+                    temp_emitter_max
+                } else {
+                    let power_provided_by_heat_source =
+                        energy_provided_by_heat_source / (timestep - time_heating_start);
+                    let (mut temp_emitter, time_temp_target_reached) = self.temp_emitter(
+                        time_heating_start,
+                        timestep,
+                        temp_emitter_heating_start,
+                        temp_rm_prev,
+                        power_provided_by_heat_source,
+                        Some(temp_emitter_req),
+                        thermal_mass,
+                    )?;
+                    // If target emitter temperature is reached on warm-up, assume that
+                    // this is maintained to the end of the timestep. This accounts for
+                    // overshoot and stabilisation without having to model it explicitly
+                    if temp_emitter_heating_start < temp_emitter_req
+                        && time_temp_target_reached.is_some()
+                    {
+                        temp_emitter = temp_emitter_req;
+                    }
+
+                    temp_emitter
+                };
+
+                let temp_emitter = temp_emitter.max(temp_rm_prev);
+
+                temp_emitter_output = StringOrNumber::Float(temp_emitter);
+
+                let energy_released_from_emitters = energy_provided_by_heat_source
+                    + thermal_mass * (self.temp_emitter_prev() - temp_emitter);
+
+                // Save emitter temperature for next timestep
+                if update_temp_emitter_prev {
+                    self.temp_emitter_prev.store(temp_emitter, Ordering::SeqCst);
                 }
 
-                temp_emitter
-            };
-
-            let temp_emitter = temp_emitter.max(temp_rm_prev);
-
-            temp_emitter_output = StringOrNumber::Float(temp_emitter);
-
-            let energy_released_from_emitters = energy_provided_by_heat_source
-                + self
-                    .thermal_mass
-                    .expect("thermal_mass expected to be set for non fancoil emitters")
-                    * (self.temp_emitter_prev() - temp_emitter);
-
-            // Save emitter temperature for next timestep
-            if update_temp_emitter_prev {
-                self.temp_emitter_prev.store(temp_emitter, Ordering::SeqCst);
+                energy_released_from_emitters
             }
-
-            energy_released_from_emitters
         };
 
         // If detailed results flag is set populate dict with values
@@ -1940,26 +1962,26 @@ impl Emitters {
 
     /// Calculate minimum possible energy output
     pub(crate) fn energy_output_min(&self, simtime: Timestep) -> anyhow::Result<f64> {
-        Ok(if self.fancoil.is_some() {
-            0.
-        } else {
-            let timestep = simtime.step;
-            let temp_rm_prev = self.zone.temp_internal_air();
+        Ok(match self.thermal_mass {
+            ExcludingFancoilField::FancoilOnly => 0.,
+            ExcludingFancoilField::HasNonFancoilEmitters(thermal_mass) => {
+                let timestep = simtime.step;
+                let temp_rm_prev = self.zone.temp_internal_air();
 
-            let (temp_emitter, _) = self.temp_emitter(
-                0.0,
-                timestep,
-                self.temp_emitter_prev(),
-                temp_rm_prev,
-                0.0,
-                None,
-            )?;
-            let temp_emitter = temp_emitter.max(temp_rm_prev);
+                let (temp_emitter, _) = self.temp_emitter(
+                    0.0,
+                    timestep,
+                    self.temp_emitter_prev(),
+                    temp_rm_prev,
+                    0.0,
+                    None,
+                    thermal_mass,
+                )?;
+                let temp_emitter = temp_emitter.max(temp_rm_prev);
 
-            // Calculate emitter output achieved at end of timestep
-            self.thermal_mass
-                .expect("thermal_mass expected to be set for non fancoil emitters")
-                * (self.temp_emitter_prev() - temp_emitter)
+                // Calculate emitter output achieved at end of timestep
+                thermal_mass * (self.temp_emitter_prev() - temp_emitter)
+            }
         })
     }
 }
@@ -2012,7 +2034,7 @@ mod tests {
     use crate::core::simulation_time::SimulationTime;
     use crate::core::simulation_time::SimulationTimeIterator;
     use crate::core::units::Orientation360;
-    use crate::input::FuelType;
+    use crate::input::{ConstantFields, FuelType, LengthBasedRadiatorFields, ThermalMassFields};
     use crate::input::{PipeworkContents, WetEmitter as WetEmitterInput};
     use approx::assert_relative_eq;
     use parking_lot::RwLock;
@@ -2157,7 +2179,7 @@ mod tests {
         pipework: Option<Vec<WaterPipework>>,
         wet_emitters: Option<Value>,
     ) -> Emitters {
-        let thermal_mass = thermal_mass.unwrap_or(0.07);
+        let thermal_mass = thermal_mass.unwrap_or(thermal_mass_for_emitters());
         let temp_diff_emit_dsgn = 10.0;
         let ecodesign_controller = override_ecodesign_controller.unwrap_or(ecodesign_controller);
 
@@ -2251,6 +2273,11 @@ mod tests {
             None,
             None,
         )
+    }
+
+    #[fixture]
+    fn thermal_mass_for_emitters() -> f64 {
+        0.07
     }
 
     #[fixture]
@@ -2363,6 +2390,7 @@ mod tests {
     #[rstest]
     fn test_init_output_detailed_results(
         fancoil: Emitters,
+        fancoil_test_data: Value,
         heat_source: SpaceHeatingService,
         zone: Arc<dyn SimpleZone>,
         external_conditions: ExternalConditions,
@@ -2373,7 +2401,11 @@ mod tests {
 
         let fancoil_with_outputs = Emitters::new(
             None,
-            &[],
+            &[WetEmitterInput::Fancoil {
+                n_units: 1,
+                frac_convective: 0.2,
+                fancoil_test_data: serde_json::from_value(fancoil_test_data).unwrap(),
+            }], // need non-empty set of emitters
             &[],
             10.0,
             true,
@@ -2407,13 +2439,12 @@ mod tests {
     ) {
         // Test that the constructor errors if thermal mass is None for a radiator type
         let emitters = [WetEmitterInput::Radiator {
-            constant: Some(0.08),
-            length: None,
-            constant_per_m: None,
+            length_based_fields: LengthBasedRadiatorFields::NoLength {
+                constant: 0.08,
+                thermal_mass: None,
+            },
             exponent: 1.2,
             frac_convective: 0.4,
-            thermal_mass: None,
-            thermal_mass_per_m: None,
         }];
         assert!(Emitters::new(
             None,
@@ -2442,22 +2473,20 @@ mod tests {
         // others don't and no top-level thermal_mass is provided to cover the gap
         let emitters_partial_mass = [
             WetEmitterInput::Radiator {
-                constant: Some(0.08),
-                length: None,
-                constant_per_m: None,
+                length_based_fields: LengthBasedRadiatorFields::NoLength {
+                    constant: 0.08,
+                    thermal_mass: Some(0.14),
+                },
                 exponent: 1.2,
                 frac_convective: 0.4,
-                thermal_mass: Some(0.14),
-                thermal_mass_per_m: None,
             },
             WetEmitterInput::Radiator {
-                constant: Some(0.08),
-                length: None,
-                constant_per_m: None,
+                length_based_fields: LengthBasedRadiatorFields::NoLength {
+                    constant: 0.08,
+                    thermal_mass: None,
+                },
                 exponent: 1.2,
                 frac_convective: 0.4,
-                thermal_mass: None,
-                thermal_mass_per_m: None,
             },
         ];
         assert!(Emitters::new(
@@ -2650,13 +2679,16 @@ mod tests {
 
         // Test that radiator with thermal_mass_per_m works when system thermal_mass is None
         let emitters = [WetEmitterInput::Radiator {
+            length_based_fields: LengthBasedRadiatorFields::HasLength {
+                length: 2.0,
+                constant_fields: ConstantFields::Absolute { constant: 0.08 },
+                thermal_mass_fields: ThermalMassFields {
+                    thermal_mass_per_m: Some(0.5),
+                    thermal_mass: None,
+                },
+            },
             exponent: 1.2,
             frac_convective: 0.4,
-            thermal_mass: None,
-            thermal_mass_per_m: Some(0.5),
-            constant_per_m: None,
-            length: Some(2.0),
-            constant: Some(0.08),
         }];
         assert!(Emitters::new(
             None,
@@ -2712,11 +2744,10 @@ mod tests {
             &[WetEmitterInput::Radiator {
                 exponent: 1.2,
                 frac_convective: 0.4,
-                thermal_mass: None,
-                thermal_mass_per_m: None,
-                constant_per_m: None,
-                length: None,
-                constant: Some(0.08),
+                length_based_fields: LengthBasedRadiatorFields::NoLength {
+                    constant: 0.08,
+                    thermal_mass: None,
+                },
             }],
             &[],
             10.0,
@@ -2867,11 +2898,10 @@ mod tests {
             &[WetEmitterInput::Radiator {
                 exponent: 1.2,
                 frac_convective: 0.4,
-                thermal_mass: None,
-                thermal_mass_per_m: None,
-                constant_per_m: None,
-                length: None,
-                constant: Some(0.08),
+                length_based_fields: LengthBasedRadiatorFields::NoLength {
+                    constant: 0.08,
+                    thermal_mass: None,
+                },
             }],
             &[],
             10.0,
@@ -3523,8 +3553,19 @@ mod tests {
     fn test_temp_emitter(emitters: Emitters) {
         // Test function calculates emitter temperature after specified time with specified power input
         // Check None conditions  are invoked
-        let (temp_emitter, time_temp_diff_max_reached) =
-            emitters.temp_emitter(0., 2., 5., 10., 0.2, None).unwrap();
+
+        // fetch out thermal_mass to pass explicitly - it is expected to be available here
+        let thermal_mass = if let ExcludingFancoilField::HasNonFancoilEmitters(thermal_mass) =
+            emitters.thermal_mass
+        {
+            thermal_mass
+        } else {
+            panic!("thermal_mass is not available")
+        };
+
+        let (temp_emitter, time_temp_diff_max_reached) = emitters
+            .temp_emitter(0., 2., 5., 10., 0.2, None, thermal_mass)
+            .unwrap();
 
         assert_relative_eq!(
             temp_emitter,
@@ -3534,7 +3575,7 @@ mod tests {
         assert!(time_temp_diff_max_reached.is_none());
 
         let (temp_emitter, time_temp_diff_max_reached) = emitters
-            .temp_emitter(0., 2., 70., 10., 0.2, Some(25.))
+            .temp_emitter(0., 2., 70., 10., 0.2, Some(25.), thermal_mass)
             .unwrap();
         assert_relative_eq!(temp_emitter, 25., max_relative = EIGHT_DECIMAL_PLACES);
 
@@ -4310,11 +4351,10 @@ mod tests {
         let emitters = [WetEmitterInput::Radiator {
             exponent: 1.2,
             frac_convective: 0.4,
-            thermal_mass: None,
-            thermal_mass_per_m: None,
-            constant_per_m: None,
-            length: None,
-            constant: Some(0.08),
+            length_based_fields: LengthBasedRadiatorFields::NoLength {
+                constant: 0.08,
+                thermal_mass: None,
+            },
         }];
 
         let pipework = [WaterPipework {
@@ -4368,11 +4408,10 @@ mod tests {
         let emitters = [WetEmitterInput::Radiator {
             exponent: 1.2,
             frac_convective: 0.4,
-            thermal_mass: None,
-            thermal_mass_per_m: None,
-            constant_per_m: None,
-            length: None,
-            constant: Some(0.08),
+            length_based_fields: LengthBasedRadiatorFields::NoLength {
+                constant: 0.08,
+                thermal_mass: None,
+            },
         }];
 
         let pipework = [WaterPipework {
@@ -4430,7 +4469,15 @@ mod tests {
         // checks in Python that there are c and n properties are redundant in Rust as type system ensures this
 
         // Check that thermal mass was increased
-        assert!(emitter.thermal_mass.unwrap() > initial_thermal_mass);
+        let thermal_mass: f64 = if let ExcludingFancoilField::HasNonFancoilEmitters(thermal_mass) =
+            emitter.thermal_mass
+        {
+            thermal_mass
+        } else {
+            panic!("Expected thermal mass to be available")
+        };
+
+        assert!(thermal_mass > initial_thermal_mass);
     }
 
     #[rstest]
@@ -4445,11 +4492,10 @@ mod tests {
         let emitters = [WetEmitterInput::Radiator {
             exponent: 1.2,
             frac_convective: 0.4,
-            thermal_mass: None,
-            thermal_mass_per_m: None,
-            constant_per_m: None,
-            length: None,
-            constant: Some(0.08),
+            length_based_fields: LengthBasedRadiatorFields::NoLength {
+                constant: 0.08,
+                thermal_mass: None,
+            },
         }];
 
         let pipework = [WaterPipework {
@@ -4504,11 +4550,10 @@ mod tests {
         let emitters = [WetEmitterInput::Radiator {
             exponent: 1.2,
             frac_convective: 0.4,
-            thermal_mass: None,
-            thermal_mass_per_m: None,
-            constant_per_m: None,
-            length: None,
-            constant: Some(0.08),
+            length_based_fields: LengthBasedRadiatorFields::NoLength {
+                constant: 0.08,
+                thermal_mass: None,
+            },
         }];
 
         let pipework = [
@@ -4739,14 +4784,18 @@ mod tests {
         ecodesign_controller: EcoDesignController,
         energy_supply_conn: EnergySupplyConnection,
         simulation_time_iterator: SimulationTimeIterator,
+        fancoil_test_data: Value,
     ) {
-        let emitters: [WetEmitterInput; 0] = [];
         let pipework: [WaterPipework; 0] = [];
 
         let fancoil_system = Arc::new(
             Emitters::new(
                 None,
-                &emitters,
+                &[WetEmitterInput::Fancoil {
+                    n_units: 0,
+                    frac_convective: 0.0,
+                    fancoil_test_data: serde_json::from_value(fancoil_test_data).unwrap(),
+                }],
                 &pipework,
                 10.,
                 true,
