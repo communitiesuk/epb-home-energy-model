@@ -3,6 +3,7 @@
     clippy::doc_overindented_list_items,
     dead_code
 )]
+#![warn(clippy::unnecessary_wraps)]
 
 pub mod compare_floats;
 pub mod core;
