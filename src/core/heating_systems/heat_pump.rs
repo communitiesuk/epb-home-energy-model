@@ -2111,7 +2111,9 @@ impl HeatPump {
                 buffer_tank,
             ),
             _ => {
-                bail!("Expected heat source details passed to heat pump to be of heat pump variant")
+                panic!(
+                    "Expected heat source details passed to heat pump to be of heat pump variant"
+                )
             }
         };
         let (time_delay_backup, power_max_backup) = match backup_ctrl {
