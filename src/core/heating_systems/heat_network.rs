@@ -299,8 +299,8 @@ impl HeatNetwork {
         energy_supply_conn_name_auxiliary: ArcStr,
         energy_supply_conn_name_building_level_distribution_losses: ArcStr,
         simulation_timestep: f64,
-    ) -> Self {
-        Self {
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
             power_max_in_kw,
             daily_loss,
             power_circ_pump,
@@ -311,17 +311,15 @@ impl HeatNetwork {
             energy_supply_connection_aux: EnergySupply::connection(
                 energy_supply.clone(),
                 energy_supply_conn_name_auxiliary.as_str(),
-            )
-            .unwrap(),
+            )?,
             energy_supply_connection_building_level_distribution_losses: EnergySupply::connection(
                 energy_supply,
                 energy_supply_conn_name_building_level_distribution_losses.as_str(),
-            )
-            .unwrap(),
+            )?,
             total_time_running_current_timestep: Default::default(),
             pump_running_time_current_timestep: Default::default(),
             simulation_timestep,
-        }
+        })
     }
 
     /// Create an EnergySupplyConnection for the service name given
@@ -353,7 +351,9 @@ impl HeatNetwork {
         temperature_hot_water: f64,
         cold_feed: WaterSupply,
     ) -> HeatNetworkServiceWaterDirect {
-        Self::create_service_connection(heat_network.clone(), service_name).unwrap();
+        Self::create_service_connection(heat_network.clone(), service_name).unwrap_or_else(|e| {
+            panic!("Failed to create service connection for heat network: {e}")
+        });
 
         HeatNetworkServiceWaterDirect::new(
             heat_network,
@@ -377,7 +377,9 @@ impl HeatNetwork {
         service_name: &str,
         control: CompositeRangeTimeControl,
     ) -> HeatNetworkServiceWaterStorage {
-        Self::create_service_connection(heat_network.clone(), service_name).unwrap();
+        Self::create_service_connection(heat_network.clone(), service_name).unwrap_or_else(|e| {
+            panic!("Failed to create service connection for heat network: {e}")
+        });
 
         HeatNetworkServiceWaterStorage::new(heat_network, service_name.into(), control)
     }
@@ -387,7 +389,9 @@ impl HeatNetwork {
         service_name: &str,
         control: ControlSetPoint,
     ) -> HeatNetworkServiceSpace {
-        Self::create_service_connection(heat_network.clone(), service_name).unwrap();
+        Self::create_service_connection(heat_network.clone(), service_name).unwrap_or_else(|e| {
+            panic!("Failed to create service connection for heat network: {e}")
+        });
 
         HeatNetworkServiceSpace::new(heat_network, service_name.into(), control)
     }
@@ -520,24 +524,27 @@ mod tests {
 
     #[fixture]
     fn dummy_heat_network(two_len_simulation_time: SimulationTime) -> Arc<Mutex<HeatNetwork>> {
-        Arc::new(Mutex::new(HeatNetwork::new(
-            0.0,
-            0.0,
-            0.0,
-            0.,
-            0.8,
-            Arc::new(RwLock::new(
-                EnergySupplyBuilder::new(
-                    FuelType::Electricity,
-                    two_len_simulation_time.iter().total_steps(),
-                )
-                .build()
-                .unwrap(),
-            )),
-            "aux".into(),
-            "distro_losses".into(),
-            1.0,
-        )))
+        Arc::new(Mutex::new(
+            HeatNetwork::new(
+                0.0,
+                0.0,
+                0.0,
+                0.,
+                0.8,
+                Arc::new(RwLock::new(
+                    EnergySupplyBuilder::new(
+                        FuelType::Electricity,
+                        two_len_simulation_time.iter().total_steps(),
+                    )
+                    .build()
+                    .unwrap(),
+                )),
+                "aux".into(),
+                "distro_losses".into(),
+                1.0,
+            )
+            .unwrap(),
+        ))
     }
 
     #[rstest]
@@ -588,17 +595,20 @@ mod tests {
         let energy_supply_conn_name_auxiliary = "heat_network_auxiliary";
         let energy_supply_conn_name_building_level_distribution_losses =
             "HeatNetwork_building_level_distribution_losses";
-        Arc::new(Mutex::new(HeatNetwork::new(
-            18.0,
-            1.0,
-            0.,
-            0.,
-            0.8,
-            Arc::new(RwLock::new(energy_supply)),
-            energy_supply_conn_name_auxiliary.into(),
-            energy_supply_conn_name_building_level_distribution_losses.into(),
-            two_len_simulation_time.step,
-        )))
+        Arc::new(Mutex::new(
+            HeatNetwork::new(
+                18.0,
+                1.0,
+                0.,
+                0.,
+                0.8,
+                Arc::new(RwLock::new(energy_supply)),
+                energy_supply_conn_name_auxiliary.into(),
+                energy_supply_conn_name_building_level_distribution_losses.into(),
+                two_len_simulation_time.step,
+            )
+            .unwrap(),
+        ))
     }
 
     #[fixture]
@@ -739,6 +749,7 @@ mod tests {
             energy_supply_conn_name_building_level_distribution_losses.into(),
             two_len_simulation_time.step,
         )
+        .unwrap()
     }
 
     #[fixture]
@@ -1040,6 +1051,7 @@ mod tests {
             energy_supply_conn_name_building_level_distribution_losses.into(),
             three_len_simulation_time.step,
         )
+        .unwrap()
     }
 
     #[fixture]
@@ -1166,17 +1178,20 @@ mod tests {
         let energy_supply_conn_name_building_level_distribution_losses =
             "HeatNetwork_building_level_distribution_losses";
 
-        let heat_network = Arc::new(Mutex::new(HeatNetwork::new(
-            6.0,
-            0.24,
-            0.08,
-            0.04,
-            0.8,
-            energy_supply_for_heat_network.clone(),
-            energy_supply_conn_name_auxiliary.into(),
-            energy_supply_conn_name_building_level_distribution_losses.into(),
-            two_len_simulation_time.step,
-        )));
+        let heat_network = Arc::new(Mutex::new(
+            HeatNetwork::new(
+                6.0,
+                0.24,
+                0.08,
+                0.04,
+                0.8,
+                energy_supply_for_heat_network.clone(),
+                energy_supply_conn_name_auxiliary.into(),
+                energy_supply_conn_name_building_level_distribution_losses.into(),
+                two_len_simulation_time.step,
+            )
+            .unwrap(),
+        ));
 
         let _ = HeatNetwork::create_service_connection(heat_network.clone(), "heat_network_test");
 
@@ -1360,17 +1375,20 @@ mod tests {
         let energy_supply_conn_name_building_level_distribution_losses =
             "HeatNetwork_building_level_distribution_losses_new";
 
-        let heat_network = Arc::new(Mutex::new(HeatNetwork::new(
-            0.,
-            0.24,
-            0.,
-            0.,
-            0.8,
-            energy_supply_for_heat_network.clone(),
-            energy_supply_conn_name_auxiliary.into(),
-            energy_supply_conn_name_building_level_distribution_losses.into(),
-            two_len_simulation_time.step,
-        )));
+        let heat_network = Arc::new(Mutex::new(
+            HeatNetwork::new(
+                0.,
+                0.24,
+                0.,
+                0.,
+                0.8,
+                energy_supply_for_heat_network.clone(),
+                energy_supply_conn_name_auxiliary.into(),
+                energy_supply_conn_name_building_level_distribution_losses.into(),
+                two_len_simulation_time.step,
+            )
+            .unwrap(),
+        ));
 
         let _ =
             HeatNetwork::create_service_connection(heat_network.clone(), "heat_network_test_new");

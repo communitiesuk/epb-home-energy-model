@@ -1161,7 +1161,9 @@ impl Boiler {
         boiler
             .write()
             .create_service_connection(service_name)
-            .unwrap();
+            .unwrap_or_else(|e| {
+                panic!("Unable to create service connection for {service_name}: {e}")
+            });
         BoilerServiceSpace::new(
             BoilerForBoilerService::Boiler(boiler.clone()),
             service_name.into(),

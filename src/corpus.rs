@@ -5731,7 +5731,7 @@ fn heat_source_wet_from_input(
                 energy_supply_conn_name_auxiliary,
                 energy_supply_conn_name_building_level_distribution_losses,
                 simulation_time.step_in_hours(),
-            );
+            )?;
             let heat_network_hiu_loss = heat_network.hiu_loss();
 
             let heat_source = WetHeatSource::Hiu(Arc::new(Mutex::new(heat_network)));

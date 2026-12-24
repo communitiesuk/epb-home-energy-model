@@ -101,11 +101,11 @@ impl DirectElectricBoiler {
         cold_feed: WaterSupply,
         keep_hot_control: Option<Arc<OnOffTimeControl>>,
     ) -> Result<BoilerServiceWaterCombi, IncorrectBoilerDataType> {
-        // TODO: look at improving error handling here and in boiler.rs
         boiler
             .write()
             .create_service_connection(service_name)
-            .unwrap();
+            .unwrap_or_else(|e| panic!("Failed to create service connection for boiler: {e}"));
+
         BoilerServiceWaterCombi::new(
             BoilerForBoilerService::DirectElectricBoiler(boiler.clone()),
             boiler_data,
