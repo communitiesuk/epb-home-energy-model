@@ -116,17 +116,28 @@ pub struct BoilerServiceWaterCombi {
     service_name: ArcStr,
     temperature_hot_water_in_c: f64,
     cold_feed: WaterSupply,
-    separate_dhw_tests: BoilerHotWaterTest,
+    test_specific_fields: TestSpecificFields,
+    #[cfg(test)]
+    rejected_energy_1: f64,
     rejected_energy_1_adj: f64,
-    storage_loss_factor_1: Option<f64>,
-    storage_loss_factor_2: Option<f64>,
-    storage_loss_factor_1_adj: Option<f64>,
-    storage_loss_factor_2_adj: Option<f64>,
-    rejected_factor_3: Option<f64>,
     daily_hot_water_usage: f64,
     simulation_timestep: f64,
     combi_loss: AtomicF64,
     combi_boiler_config: CombiBoilerConfig,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum TestSpecificFields {
+    MAndSOrL {
+        storage_loss_factor_2: f64,
+        storage_loss_factor_2_adj: f64,
+        #[cfg(test)]
+        rejected_factor_3: f64,
+    },
+    MonlyOrNone {
+        storage_loss_factor_1: f64,
+        storage_loss_factor_1_adj: f64,
+    },
 }
 
 #[derive(Debug)]
@@ -211,22 +222,16 @@ impl BoilerServiceWaterCombi {
                 let m_num_events = 23;
                 let l_num_events = 24;
 
-                let (
-                    storage_loss_factor_1,
-                    storage_loss_factor_1_adj,
-                    storage_loss_factor_2,
-                    storage_loss_factor_2_adj,
-                    rejected_energy_1_adj,
-                ) = match separate_dhw_tests {
+                let (test_specific_fields, rejected_energy_1_adj) = match separate_dhw_tests {
                     BoilerHotWaterTest::ML | BoilerHotWaterTest::MS => {
                         // tapping cycle M and S, or M and L
                         // rejected_factor_3 is validated at input time to be present for M&L or M&L
                         // likewise storage_loss_factor_2
                         // hence we can use expect here (though finer-grained typing would be preferable)
                         let rejected_factor_3 = rejected_factor_3
-                            .expect("rejected_factor_3 must be present for M&S or M&L");
+                            .expect("rejected_factor_3 must be present for M&S or M&L - this is expected to have already been validated");
                         let storage_loss_factor_2 = storage_loss_factor_2
-                            .expect("storage_loss_factor_2 must be present for M&S or M&L");
+                            .expect("storage_loss_factor_2 must be present for M&S or M&L - this is expected to have already been validated");
 
                         // create adjusted loss factors for use with instantaneous type combis.
                         // currently we can do this just once, during boiler init.
@@ -255,15 +260,13 @@ impl BoilerServiceWaterCombi {
                             }
                         };
 
-                        // making this explicit in Rust version
-                        let storage_loss_factor_1: Option<f64> = None;
-                        let storage_loss_factor_1_adj: Option<f64> = None;
-
                         (
-                            storage_loss_factor_1,
-                            storage_loss_factor_1_adj,
-                            Some(storage_loss_factor_2),
-                            Some(storage_loss_factor_2_adj),
+                            TestSpecificFields::MAndSOrL {
+                                storage_loss_factor_2,
+                                storage_loss_factor_2_adj,
+                                #[cfg(test)]
+                                rejected_factor_3,
+                            },
                             rejected_energy_1_adj,
                         )
                     }
@@ -276,7 +279,7 @@ impl BoilerServiceWaterCombi {
                         // create adjusted loss factors for use with instantaneous type combis
                         // r1 is adjusted to give us a value per event, per degree temp rise,
                         // per l/min flow rate.
-                        let rejected_energy_1_adf = (rejected_energy_1 * m_energy)
+                        let rejected_energy_1_adj = (rejected_energy_1 * m_energy)
                             / (m_num_continuous_events as f64
                                 * m_average_temp_rise
                                 * m_average_hw_flowrate);
@@ -284,16 +287,12 @@ impl BoilerServiceWaterCombi {
                         // daily loss factor 1 divided by 23 (events in test profile M)
                         let storage_loss_factor_1_adj = storage_loss_factor_1 / m_num_events as f64;
 
-                        // making this explicit in Rust version
-                        let storage_loss_factor_2: Option<f64> = None;
-                        let storage_loss_factor_2_adj: Option<f64> = None;
-
                         (
-                            Some(storage_loss_factor_1),
-                            Some(storage_loss_factor_1_adj),
-                            storage_loss_factor_2,
-                            storage_loss_factor_2_adj,
-                            rejected_energy_1_adf,
+                            TestSpecificFields::MonlyOrNone {
+                                storage_loss_factor_1,
+                                storage_loss_factor_1_adj,
+                            },
+                            rejected_energy_1_adj,
                         )
                     }
                 };
@@ -302,13 +301,10 @@ impl BoilerServiceWaterCombi {
                     boiler,
                     service_name,
                     temperature_hot_water_in_c,
-                    separate_dhw_tests,
+                    test_specific_fields,
+                    #[cfg(test)]
+                    rejected_energy_1,
                     rejected_energy_1_adj,
-                    storage_loss_factor_1,
-                    storage_loss_factor_2,
-                    storage_loss_factor_1_adj,
-                    storage_loss_factor_2_adj,
-                    rejected_factor_3,
                     daily_hot_water_usage,
                     cold_feed,
                     simulation_timestep,
@@ -484,19 +480,15 @@ impl BoilerServiceWaterCombi {
             _ => HOURS_PER_DAY as f64,
         };
 
-        let combi_loss = match self.separate_dhw_tests {
-            // combi loss calculation with tapping cycle M and S, or M and L
-            BoilerHotWaterTest::ML | BoilerHotWaterTest::MS => {
-                self.storage_loss_factor_2.ok_or_else(|| {
-                    anyhow!("storage_loss_factor_2 expected to be set for ML dhw tests")
-                })? * (timestep / test_hours)
-            }
-            // combi loss calculation with tapping cycle M only test results
-            BoilerHotWaterTest::MOnly | BoilerHotWaterTest::NoAdditionalTests => {
-                self.storage_loss_factor_1.ok_or_else(|| {
-                    anyhow!("storage_loss_factor_1 expected to be set for MOnly dhw tests")
-                })? * (timestep / test_hours)
-            }
+        let combi_loss = match self.test_specific_fields {
+            TestSpecificFields::MAndSOrL {
+                storage_loss_factor_2,
+                ..
+            } => storage_loss_factor_2 * (timestep / test_hours),
+            TestSpecificFields::MonlyOrNone {
+                storage_loss_factor_1,
+                ..
+            } => storage_loss_factor_1 * (timestep / test_hours),
         };
 
         Ok(combi_loss)
@@ -516,16 +508,17 @@ impl BoilerServiceWaterCombi {
             self.rejected_energy_1_adj * delta_t * flowrate
         };
 
-        match self.separate_dhw_tests {
-            BoilerHotWaterTest::ML | BoilerHotWaterTest::MS => {
-                // combi loss calculation with tapping cycle M and S, or M and L
-                rejected_energy + self.storage_loss_factor_2_adj.unwrap()
+        rejected_energy
+            + match self.test_specific_fields {
+                TestSpecificFields::MAndSOrL {
+                    storage_loss_factor_2_adj,
+                    ..
+                } => storage_loss_factor_2_adj,
+                TestSpecificFields::MonlyOrNone {
+                    storage_loss_factor_1_adj,
+                    ..
+                } => storage_loss_factor_1_adj,
             }
-            BoilerHotWaterTest::MOnly | BoilerHotWaterTest::NoAdditionalTests => {
-                // combi loss calculation with tapping cycle M only test results
-                rejected_energy + self.storage_loss_factor_1_adj.unwrap()
-            }
-        }
     }
 
     pub(crate) fn internal_gains(&self) -> f64 {
@@ -1942,6 +1935,7 @@ mod tests {
         use crate::core::heating_systems::boiler::tests::{external_conditions, simulation_time};
         use crate::core::heating_systems::boiler::{
             Boiler, BoilerForBoilerService, BoilerServiceWaterCombi, CombiBoilerConfig,
+            TestSpecificFields,
         };
         use crate::core::simulation_time::SimulationTime;
         use crate::core::water_heat_demand::cold_water_source::ColdWaterSource;
@@ -1976,20 +1970,39 @@ mod tests {
         }
 
         #[fixture]
-        fn boiler_service_water_combi_data() -> HotWaterSourceDetails {
+        fn boiler_service_water_combi_data(
+            combi_storage_loss_factor_1: f64,
+            combi_storage_loss_factor_2: f64,
+            combi_rejected_factor_3: f64,
+        ) -> HotWaterSourceDetails {
             HotWaterSourceDetails::CombiBoiler {
                 combi_type_specific_details: CombiTypeSpecificDetails::Instantaneous,
                 separate_dhw_tests: BoilerHotWaterTest::ML,
                 // fuel_energy_1: 7.099, // fuel_energy_1 doesn't exist, seems to have been added by mistake in the Python test fixture
                 rejected_energy_1: 0.0004,
-                storage_loss_factor_1: Some(0.98328),
-                storage_loss_factor_2: Some(0.91574),
-                rejected_factor_3: Some(0.),
+                storage_loss_factor_1: Some(combi_storage_loss_factor_1),
+                storage_loss_factor_2: Some(combi_storage_loss_factor_2),
+                rejected_factor_3: Some(combi_rejected_factor_3),
                 setpoint_temp: 22., // upstream Python missing a value
                 daily_hw_usage: 132.5802,
                 cold_water_source: "mains water".into(),
                 heat_source_wet: "boiler".into(),
             }
+        }
+
+        #[fixture]
+        fn combi_storage_loss_factor_1() -> f64 {
+            0.98328
+        }
+
+        #[fixture]
+        fn combi_storage_loss_factor_2() -> f64 {
+            0.91574
+        }
+
+        #[fixture]
+        fn combi_rejected_factor_3() -> f64 {
+            0.
         }
 
         #[fixture]
@@ -2237,12 +2250,23 @@ mod tests {
             )
             .unwrap();
 
-            // we don't store rejected_energy_1 because it is not referenced
-            // assert_eq!(boiler_service.rejected_energy_1, Some(0.0004));
+            assert_eq!(boiler_service.rejected_energy_1, 0.0004);
 
-            // we don't store storage_loss_factor_2 because it is not referenced
-            // assert_eq!(boiler_service.storage_loss_factor_2, Some(0.91574));
-            assert_eq!(boiler_service.rejected_factor_3, Some(0.));
+            let (storage_loss_factor_2, rejected_factor_3) = if let TestSpecificFields::MAndSOrL {
+                storage_loss_factor_2,
+                rejected_factor_3,
+                ..
+            } =
+                boiler_service.test_specific_fields
+            {
+                (storage_loss_factor_2, rejected_factor_3)
+            } else {
+                panic!("unexpected test specific fields variant")
+            };
+
+            assert_eq!(storage_loss_factor_2, 0.91574);
+
+            assert_eq!(rejected_factor_3, 0.);
         }
 
         #[rstest]
@@ -2279,7 +2303,17 @@ mod tests {
 
             // we don't store storage_loss_factor_2 because it is not referenced
             // assert_eq!(boiler_service.storage_loss_factor_2, Some(0.91574));
-            assert_eq!(boiler_service.rejected_factor_3, Some(0.));
+            assert_eq!(
+                if let TestSpecificFields::MAndSOrL {
+                    rejected_factor_3, ..
+                } = boiler_service.test_specific_fields
+                {
+                    Some(rejected_factor_3)
+                } else {
+                    panic!("unexpected test specific fields variant")
+                },
+                Some(0.)
+            );
         }
 
         #[rstest]
@@ -2311,14 +2345,11 @@ mod tests {
             )
             .unwrap();
 
-            // we don't store rejected_energy_1 because it is not referenced
-            // assert_eq!(boiler_service.rejected_energy_1, Some(0.0004));
+            assert_eq!(boiler_service.rejected_energy_1, 0.0004);
 
-            // we don't store storage_loss_factor_2 because it is not referenced
+            // we don't store storage_loss_factor_2 or rejected_factor_2 they because they are not relevant to this variant
             // assert_eq!(boiler_service.storage_loss_factor_2, Some(0.91574));
-
-            // NOTE in Python this is None
-            assert_eq!(boiler_service.rejected_factor_3, Some(0.));
+            // assert_eq!(boiler_service.rejected_factor_3, Some(0.));
         }
 
         #[rstest]
@@ -2760,34 +2791,34 @@ mod tests {
         }
 
         #[rstest]
-        fn test_boiler_combi_loss_event(mut boiler_service: BoilerServiceWaterCombi) {
+        fn test_boiler_combi_loss_event(
+            mut boiler_service: BoilerServiceWaterCombi,
+            combi_storage_loss_factor_1: f64,
+            combi_storage_loss_factor_2: f64,
+            combi_rejected_factor_3: f64,
+        ) {
+            // the python has separate fields here but the rust has a variant each for M&S/M&L, and M only/NONE, so only one assertion needed for each variant
+
+            boiler_service.test_specific_fields = TestSpecificFields::MAndSOrL {
+                storage_loss_factor_2: combi_storage_loss_factor_2,
+                storage_loss_factor_2_adj: 0.1125,
+                rejected_factor_3: combi_rejected_factor_3,
+            };
             boiler_service.rejected_energy_1_adj = 0.001;
-            boiler_service.storage_loss_factor_1_adj = Some(0.109);
-            boiler_service.storage_loss_factor_2_adj = Some(0.1125);
 
-            // Tested to M and S
-            boiler_service.separate_dhw_tests = BoilerHotWaterTest::MS;
-            assert_eq!(
+            // Tested to M and S and M and L (same assertion in Python)
+            assert_relative_eq!(
                 boiler_service.boiler_combi_loss_event(20., 1.5, WaterEventResultType::Other),
-                0.14250000000000002
+                0.14250000000000002,
+                max_relative = 1e-8
             );
 
-            // Tested to M and L
-            boiler_service.separate_dhw_tests = BoilerHotWaterTest::ML;
-            assert_eq!(
-                boiler_service.boiler_combi_loss_event(20., 1.5, WaterEventResultType::Other),
-                0.14250000000000002
-            );
+            boiler_service.test_specific_fields = TestSpecificFields::MonlyOrNone {
+                storage_loss_factor_1: combi_storage_loss_factor_1,
+                storage_loss_factor_1_adj: 0.109,
+            };
 
-            // M only
-            boiler_service.separate_dhw_tests = BoilerHotWaterTest::MOnly;
-            assert_eq!(
-                boiler_service.boiler_combi_loss_event(20., 1.5, WaterEventResultType::Other),
-                0.139
-            );
-
-            // No additional tests
-            boiler_service.separate_dhw_tests = BoilerHotWaterTest::NoAdditionalTests;
+            // M only and no additional tests (same assertion)
             assert_eq!(
                 boiler_service.boiler_combi_loss_event(20., 1.5, WaterEventResultType::Other),
                 0.139
@@ -2801,17 +2832,36 @@ mod tests {
         }
 
         #[rstest]
-        fn test_boiler_combi_loss_storage(mut boiler_service: BoilerServiceWaterCombi) {
-            boiler_service.storage_loss_factor_1 = Some(2.1);
-            boiler_service.storage_loss_factor_2 = Some(2.4);
+        fn test_boiler_combi_loss_storage(
+            mut boiler_service: BoilerServiceWaterCombi,
+            combi_rejected_factor_3: f64,
+        ) {
             boiler_service.combi_boiler_config = CombiBoilerConfig::KeepHot {
                 keep_hot_test_hours: Some(16.),
                 keep_hot_fuel: Default::default(),
                 keep_hot_control: Default::default(),
             };
 
-            // Tested to M and S
-            boiler_service.separate_dhw_tests = BoilerHotWaterTest::MS;
+            // the python has separate fields here but the rust has a variant each for M&S/M&L, and M only/NONE, so only one assertion needed for each variant
+
+            // storage_loss_factor_2_adj is calculated in the constructor so we need to yoink it out and put it back in
+            let storage_loss_factor_2_adj = if let TestSpecificFields::MAndSOrL {
+                storage_loss_factor_2_adj,
+                ..
+            } = boiler_service.test_specific_fields
+            {
+                storage_loss_factor_2_adj
+            } else {
+                panic!("Expected MAndSOrL variant")
+            };
+
+            boiler_service.test_specific_fields = TestSpecificFields::MAndSOrL {
+                storage_loss_factor_2: 2.4,
+                storage_loss_factor_2_adj,
+                rejected_factor_3: combi_rejected_factor_3,
+            };
+
+            // Tested to M and S, and M and L (same assertion)
             assert_eq!(
                 boiler_service
                     .boiler_combi_loss_storage(boiler_service.simulation_timestep)
@@ -2819,26 +2869,15 @@ mod tests {
                 0.15
             );
 
-            // Tested to M and L
-            boiler_service.separate_dhw_tests = BoilerHotWaterTest::ML;
-            assert_eq!(
-                boiler_service
-                    .boiler_combi_loss_storage(boiler_service.simulation_timestep)
-                    .unwrap(),
-                0.15
-            );
+            // we can't do the same thing here with storage_loss_factor_1_adj because the
+            // information was lost, or not calculated, so we'll use a default
 
-            // M only
-            boiler_service.separate_dhw_tests = BoilerHotWaterTest::MOnly;
-            assert_eq!(
-                boiler_service
-                    .boiler_combi_loss_storage(boiler_service.simulation_timestep)
-                    .unwrap(),
-                0.13125
-            );
+            boiler_service.test_specific_fields = TestSpecificFields::MonlyOrNone {
+                storage_loss_factor_1: 2.1,
+                storage_loss_factor_1_adj: Default::default(),
+            };
 
-            // No additional tests
-            boiler_service.separate_dhw_tests = BoilerHotWaterTest::NoAdditionalTests;
+            // M only and no additional tests (same assertion)
             assert_eq!(
                 boiler_service
                     .boiler_combi_loss_storage(boiler_service.simulation_timestep)
