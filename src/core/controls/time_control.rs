@@ -591,12 +591,14 @@ impl ChargeControl {
 
                         // Controls can also be supplemented by an external weather sensor,
                         // which tends to act as a limiting device to prevent the storage heaters from overcharging.
-                        if let (Some(_), Some(external_temp_with_offset_fn)) = (
+                        if let (Some(external_sensor), Some(external_temp_with_offset_fn)) = (
                             self.external_sensor.as_ref(),
                             self.external_temp_with_offset_fn.as_ref(),
                         ) {
-                            let limit =
-                                self.get_limit_factor(external_temp_with_offset_fn(simtime, 0));
+                            let limit = self.get_limit_factor(
+                                external_temp_with_offset_fn(simtime, 0),
+                                &external_sensor.correlation,
+                            );
                             target_charge_nominal * limit
                         } else {
                             target_charge_nominal
@@ -613,12 +615,14 @@ impl ChargeControl {
                         //
                         // Controls can also be supplemented by an external weather sensor,
                         // which tends to act as a limiting device to prevent the storage heaters from overcharging.
-                        if let (Some(_), Some(external_temp_with_offset_fn)) = (
+                        if let (Some(external_sensor), Some(external_temp_with_offset_fn)) = (
                             self.external_sensor.as_ref(),
                             self.external_temp_with_offset_fn.as_ref(),
                         ) {
-                            let limit =
-                                self.get_limit_factor(external_temp_with_offset_fn(simtime, 0));
+                            let limit = self.get_limit_factor(
+                                external_temp_with_offset_fn(simtime, 0),
+                                &external_sensor.correlation,
+                            );
                             target_charge_nominal * limit
                         } else {
                             target_charge_nominal
@@ -740,14 +744,16 @@ impl ChargeControl {
         Some(total_hdh)
     }
 
-    fn get_limit_factor(&self, external_temperature: f64) -> f64 {
-        let correlation = &self.external_sensor.as_ref().expect("get_limit_factor should not be called on ChargeControl when there is no external sensor").correlation;
-
+    fn get_limit_factor(
+        &self,
+        external_temperature: f64,
+        correlations: &[ExternalSensorCorrelation], // passing this param in explicitly as this method should only be called when correlations are available in the caller's context
+    ) -> f64 {
         // Edge cases: If temperature is below the first point or above the last point
-        let first_correlation = correlation
+        let first_correlation = correlations
             .first()
             .expect("External sensor correlation was not expected to be empty.");
-        let last_correlation = correlation
+        let last_correlation = correlations
             .last()
             .expect("External sensor correlation was not expected to be empty.");
         if external_temperature < first_correlation.temperature
@@ -771,15 +777,15 @@ impl ChargeControl {
         }
 
         // Linear interpolation
-        for i in 1..correlation.len() {
+        for i in 1..correlations.len() {
             let ExternalSensorCorrelation {
                 temperature: temp_1,
                 max_charge: max_charge_1,
-            } = correlation[i - 1];
+            } = correlations[i - 1];
             let ExternalSensorCorrelation {
                 temperature: temp_2,
                 max_charge: max_charge_2,
-            } = correlation[i];
+            } = correlations[i];
 
             if !relative_eq!(temp_1, temp_2)
                 && (temp_1 < external_temperature
@@ -1115,18 +1121,17 @@ impl RangeTimeControl {
         // Return true if current time is inside specified time for heating/cooling
         let idx = timestep.index;
 
-        // TODO can we avoid unwrap here? in_required_period should always return Some bool
         let setpnt_lower_is_set = match &self.schedule_lower {
             ScheduleOrSetpointControl::Schedule(schedule_lower) => schedule_lower[idx].is_some(),
             ScheduleOrSetpointControl::Control(control) => {
-                control.in_required_period(timestep).unwrap()
+                control.in_required_period(timestep).is_some_and(|x| x)
             }
         };
 
         let setpnt_upper_is_set = match &self.schedule_upper {
             ScheduleOrSetpointControl::Schedule(schedule_upper) => schedule_upper[idx].is_some(),
             ScheduleOrSetpointControl::Control(control) => {
-                control.in_required_period(timestep).unwrap()
+                control.in_required_period(timestep).is_some_and(|x| x)
             }
         };
 
@@ -3654,6 +3659,7 @@ mod tests {
             .unwrap()
         }
 
+        #[fixture]
         fn external_sensor() -> ExternalSensor {
             serde_json::from_value(json!({
                 "correlation": [
@@ -4170,8 +4176,11 @@ mod tests {
         }
 
         #[rstest]
-        fn test_get_limit_factor_invalid(charge_control_1: ChargeControl) {
-            charge_control_1.get_limit_factor(f64::NAN);
+        fn test_get_limit_factor_invalid(
+            charge_control_1: ChargeControl,
+            external_sensor: ExternalSensor,
+        ) {
+            charge_control_1.get_limit_factor(f64::NAN, &external_sensor.correlation);
             assert!(charge_control_1
                 .obscure_error_reporter
                 .found_error()

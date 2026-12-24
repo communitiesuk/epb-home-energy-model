@@ -885,7 +885,9 @@ impl EnergySupply {
         let mut demands = Vec::with_capacity(end_user_count);
         let timestep_idx = simtime.index;
         for user in self.demand_by_end_user.keys() {
-            let demand = self.demand_by_end_user[user].get(timestep_idx).unwrap();
+            let demand = self.demand_by_end_user[user]
+                .get(timestep_idx)
+                .expect("Demand by end user not yet set for current timestep");
             // if energy is negative that means it's actually a supply, we
             // need to separate the two for beta factor calc. If we had
             // multiple different supplies they would have to be separated
@@ -1119,7 +1121,7 @@ impl EnergySupplyBuilder {
                 None,
                 None,
             )
-            .unwrap(),
+            .unwrap_or_else(|_| unreachable!()),
         }
     }
 

@@ -471,7 +471,7 @@ impl ExternalConditions {
         daily_averages
             .into_iter()
             .min_by(|a, b| a.total_cmp(b))
-            .unwrap()
+            .expect("More than a day's air temperatures were expected in external conditions")
     }
 
     pub fn wind_speed(&self, timestep: Timestep) -> f64 {
@@ -1850,14 +1850,14 @@ impl ExternalConditions {
                     [f_sh_dif_fins, f_sh_dif_overhangs, f_sh_dif_obs]
                         .into_iter()
                         .min_by(|a, b| a.total_cmp(b))
-                        .unwrap(),
+                        .unwrap_or_else(|| unreachable!()),
                 );
                 f_sh_ref = max_of_2(
                     0.,
                     [f_sh_ref_fins, f_sh_ref_overhangs, f_sh_ref_obs]
                         .into_iter()
                         .min_by(|a, b| a.total_cmp(b))
-                        .unwrap(),
+                        .unwrap_or_else(|| unreachable!()),
                 );
             }
 
