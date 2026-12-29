@@ -4319,26 +4319,6 @@ pub enum SpaceHeatControlType {
     RestOfDwelling,
 }
 
-#[skip_serializing_none]
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[serde(deny_unknown_fields)]
-pub struct ZoneLighting {
-    #[serde(rename = "efficacy")]
-    efficacy: f64,
-
-    bulbs: Option<IndexMap<ArcStr, ZoneLightingBulbs>>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ZoneLightingBulbs {
-    pub(crate) count: usize,
-    pub(crate) power: f64,
-    pub(crate) efficacy: f64,
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(rename_all = "lowercase")]
