@@ -23,7 +23,7 @@ use serde_repr::{Deserialize_repr, Serialize_repr};
 use serde_valid::validation::error::{Format, Message};
 use serde_valid::validation::{Error, ObjectErrors, PropertyErrorsMap, VecErrors};
 use serde_valid::{MinimumError, Validate};
-use serde_with::skip_serializing_none;
+use serde_with::{serde_as, skip_serializing_none, DefaultOnNull};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::{Debug, Display, Formatter};
@@ -33,6 +33,7 @@ use std::sync::Arc;
 
 const HOURS_IN_YEAR: usize = 8760;
 
+#[serde_as]
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, Serialize, Validate)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
@@ -53,6 +54,7 @@ pub struct Input {
     metadata: Option<InputMetadata>,
 
     #[serde(default)]
+    #[serde_as(as = "DefaultOnNull")]
     #[validate(custom = validate_map)]
     pub(crate) appliance_gains: ApplianceGains,
 
@@ -74,6 +76,7 @@ pub struct Input {
 
     /// Dictionary of available wet heat sources, keyed by user-defined names (e.g., 'boiler', 'hp', 'HeatNetwork', 'hb1'). Other models reference these keys via their heat_source_wet fields.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[serde_as(as = "DefaultOnNull")]
     #[validate(custom = validate_map)]
     pub(crate) heat_source_wet: HeatSourceWet,
 
@@ -90,10 +93,12 @@ pub struct Input {
     pub(crate) internal_gains: InternalGains,
 
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[serde_as(as = "DefaultOnNull")]
     #[validate(custom = validate_map)]
     pub(crate) on_site_generation: OnSiteGeneration,
 
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[serde_as(as = "DefaultOnNull")]
     #[validate(custom = validate_map)]
     pub(crate) pre_heated_water_source: IndexMap<ArcStr, PreHeatedWaterSourceDetails>,
 
@@ -105,10 +110,12 @@ pub struct Input {
     pub(crate) smart_appliance_controls: IndexMap<ArcStr, SmartApplianceControlDetails>,
 
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[serde_as(as = "DefaultOnNull")]
     #[validate(custom = validate_map)]
     pub(crate) space_cool_system: SpaceCoolSystem,
 
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[serde_as(as = "DefaultOnNull")]
     #[validate(custom = validate_map)]
     pub(crate) space_heat_system: SpaceHeatSystem,
 
@@ -118,9 +125,10 @@ pub struct Input {
     #[serde(rename = "temp_internal_air_static_calcs")]
     pub(crate) temp_internal_air_static_calcs: f64,
 
-    #[serde(rename = "WWHRS")]
-    #[validate(custom = validate_optional_map)]
-    pub(crate) waste_water_heat_recovery: Option<WasteWaterHeatRecovery>,
+    #[serde(default, rename = "WWHRS", skip_serializing_if = "IndexMap::is_empty")]
+    #[serde_as(as = "DefaultOnNull")]
+    #[validate(custom = validate_map)]
+    pub(crate) waste_water_heat_recovery: WasteWaterHeatRecovery,
 
     #[validate(custom = validate_map)]
     pub(crate) zone: ZoneDictionary,
@@ -209,19 +217,16 @@ fn validate_shower_waste_water_heat_recovery_systems(
     input: &Input,
 ) -> Result<(), serde_valid::validation::Error> {
     for (shower_name, shower) in input.hot_water_demand.shower.0.iter() {
-        if let (
-            Shower::MixerShower {
-                wwhrs_config:
-                    Some(MixerShowerWwhrsConfiguration {
-                        waste_water_heat_recovery_system: wwhrs,
-                        ..
-                    }),
-                ..
-            },
-            Some(wwhrs_systems),
-        ) = (shower, input.waste_water_heat_recovery.as_ref())
+        if let Shower::MixerShower {
+            wwhrs_config:
+                Some(MixerShowerWwhrsConfiguration {
+                    waste_water_heat_recovery_system: wwhrs,
+                    ..
+                }),
+            ..
+        } = shower
         {
-            if !wwhrs_systems.contains_key(wwhrs.as_str()) {
+            if !input.waste_water_heat_recovery.contains_key(wwhrs.as_str()) {
                 return custom_validation_error(
                     format!("WWHRS value '{wwhrs}' not found in Input.WWHRS (from Input.HotWaterDemand.Shower['{shower_name}'].WWHRS)")
                 );

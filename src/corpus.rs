@@ -1052,10 +1052,7 @@ impl Corpus {
         let mut diverters: Vec<Arc<RwLock<PVDiverter>>> = Default::default();
 
         let cold_water_sources = cold_water_sources_from_input(&input.cold_water_source);
-        let wwhrs = wwhrs_from_input(
-            input.waste_water_heat_recovery.as_ref(),
-            &cold_water_sources,
-        )?;
+        let wwhrs = wwhrs_from_input(&input.waste_water_heat_recovery, &cold_water_sources)?;
 
         let mut energy_supplies = energy_supplies_from_input(
             &input.energy_supply,
@@ -4304,19 +4301,17 @@ impl Controls {
 }
 
 fn wwhrs_from_input(
-    wwhrs: Option<&WasteWaterHeatRecovery>,
+    wwhrs: &WasteWaterHeatRecovery,
     cold_water_sources: &ColdWaterSources,
 ) -> anyhow::Result<IndexMap<ArcStr, Arc<Mutex<WwhrsInstantaneous>>>> {
     let mut wwhr_systems: IndexMap<ArcStr, Arc<Mutex<WwhrsInstantaneous>>> = IndexMap::from([]);
-    if let Some(systems) = wwhrs {
-        for (name, system) in systems {
-            wwhr_systems
-                .entry(name.into())
-                .or_insert(Arc::new(Mutex::new(wwhr_system_from_details(
-                    system.clone(),
-                    cold_water_sources,
-                )?)));
-        }
+    for (name, system) in wwhrs {
+        wwhr_systems
+            .entry(name.into())
+            .or_insert(Arc::new(Mutex::new(wwhr_system_from_details(
+                system.clone(),
+                cold_water_sources,
+            )?)));
     }
 
     Ok(wwhr_systems)
@@ -8041,13 +8036,11 @@ mod tests {
     /// may reference a WWHRS in the same way a storage tank can.
     fn test_point_of_use_cold_feed_from_wwhrs() {
         let mut input = minimal_input();
-        input.waste_water_heat_recovery.replace(
-            [(
-                arcstr::literal!("wwhrs1"),
-                create_wwhrs_instantaneous("mains water"),
-            )]
-            .into(),
-        );
+        input.waste_water_heat_recovery = [(
+            arcstr::literal!("wwhrs1"),
+            create_wwhrs_instantaneous("mains water"),
+        )]
+        .into();
         input.hot_water_source =
             [(arcstr::literal!("hw_pou"), create_point_of_use("wwhrs1"))].into();
 
@@ -8138,13 +8131,11 @@ mod tests {
     /// Allocating it to two hot water sources would double-count its recovered heat.
     fn test_wwhrs_cold_feed_allocated_to_single_hot_water_source() {
         let mut input = minimal_input();
-        input.waste_water_heat_recovery.replace(
-            [(
-                arcstr::literal!("wwhrs1"),
-                create_wwhrs_instantaneous("mains water"),
-            )]
-            .into(),
-        );
+        input.waste_water_heat_recovery = [(
+            arcstr::literal!("wwhrs1"),
+            create_wwhrs_instantaneous("mains water"),
+        )]
+        .into();
         input.hot_water_source = [
             (arcstr::literal!("hw_pou_1"), create_point_of_use("wwhrs1")),
             (arcstr::literal!("hw_pou_2"), create_point_of_use("wwhrs1")),
