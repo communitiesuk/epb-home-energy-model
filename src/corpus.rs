@@ -1209,7 +1209,7 @@ impl Corpus {
         let mut control_setpoint_system: IndexMap<ArcStr, ControlSetPoint> = Default::default();
         // iterating space_heat_system and space_cool_system in turn as iteration of both would be
         // heterogenous
-        for (name, data) in input.space_heat_system.iter().flatten() {
+        for (name, data) in input.space_heat_system.iter() {
             let ctrl = controls
                 .get_with_string(data.control())
                 .ok_or_else(|| BuildError::BadControlReference(data.control().to_string()))?;
@@ -1217,7 +1217,7 @@ impl Corpus {
                 control_setpoint_system.insert(name.clone(), ctrl);
             }
         }
-        for (name, data) in input.space_cool_system.iter().flatten() {
+        for (name, data) in input.space_cool_system.iter() {
             let ctrl = controls
                 .get_with_string(data.control())
                 .ok_or_else(|| BuildError::BadControlReference(data.control().to_string()))?;
@@ -1318,8 +1318,6 @@ impl Corpus {
 
         let mut heat_sources_wet: IndexMap<ArcStr, WetHeatSource> = input
             .heat_source_wet
-            .clone()
-            .unwrap_or_default()
             .iter()
             .map(|(name, heat_source_wet_details)| {
                 let HeatSourceWetDataFromInput {
@@ -1625,62 +1623,41 @@ impl Corpus {
             space_heat_systems,
             energy_conn_names_for_systems: energy_supply_conn_names_for_space_heat_systems,
             heat_battery_names_for_space_heat_systems,
-        } = input
-            .space_heat_system
-            .as_ref()
-            .map(|system| {
-                anyhow::Ok(space_heat_systems_from_input(
-                    system,
-                    &controls,
-                    &mut energy_supplies,
-                    simulation_time_iterator.as_ref(),
-                    &heat_sources_wet,
-                    &mut heat_system_names_requiring_overvent,
-                    &heat_system_name_for_zone,
-                    &zones,
-                    shareable_fn(&temp_internal_air_prev),
-                    &heat_sources_wet_with_buffer_tank,
-                    external_conditions.clone(),
-                    output_options.detailed_output_heating_cooling,
-                    temp_internal_air_prev.load(Ordering::SeqCst),
-                )?)
-            })
-            .transpose()?
-            .unwrap_or_default();
+        } = space_heat_systems_from_input(
+            &input.space_heat_system,
+            &controls,
+            &mut energy_supplies,
+            simulation_time_iterator.as_ref(),
+            &heat_sources_wet,
+            &mut heat_system_names_requiring_overvent,
+            &heat_system_name_for_zone,
+            &zones,
+            shareable_fn(&temp_internal_air_prev),
+            &heat_sources_wet_with_buffer_tank,
+            external_conditions.clone(),
+            output_options.detailed_output_heating_cooling,
+            temp_internal_air_prev.load(Ordering::SeqCst),
+        )?;
 
-        let space_cool_systems = input
-            .space_cool_system
-            .as_ref()
-            .map(|system| {
-                anyhow::Ok(space_cool_systems_from_input(
-                    system,
-                    cool_system_name_for_zone
-                        .values()
-                        .flatten()
-                        .map(|s| s.as_ref())
-                        .unique()
-                        .collect::<Vec<_>>(),
-                    &controls,
-                    &mut energy_supplies,
-                    &simulation_time_iterator,
-                )?)
-            })
-            .transpose()?
-            .unwrap_or_default();
+        let space_cool_systems = space_cool_systems_from_input(
+            &input.space_cool_system,
+            cool_system_name_for_zone
+                .values()
+                .flatten()
+                .map(|s| s.as_ref())
+                .unique()
+                .collect::<Vec<_>>(),
+            &controls,
+            &mut energy_supplies,
+            &simulation_time_iterator,
+        )?;
 
-        let on_site_generation = input
-            .on_site_generation
-            .as_ref()
-            .map(|on_site_generation| {
-                anyhow::Ok(on_site_generation_from_input(
-                    on_site_generation,
-                    &mut energy_supplies,
-                    external_conditions.clone(),
-                    &simulation_time_iterator,
-                )?)
-            })
-            .transpose()?
-            .unwrap_or_default();
+        let on_site_generation = on_site_generation_from_input(
+            &input.on_site_generation,
+            &mut energy_supplies,
+            external_conditions.clone(),
+            &simulation_time_iterator,
+        )?;
 
         Ok(Self {
             simulation_time: simulation_time_iterator,
@@ -8618,18 +8595,16 @@ mod tests {
             .unwrap(),
         );
 
-        input.space_heat_system = Some(
-            serde_json::from_value(json!(
-                {"heater": {
-                    "type": "InstantElecHeater",
-                    "Control": "combined",
-                    "EnergySupply": "mains elec",
-                    "frac_convective": 0.4,
-                    "rated_power": 0.1,
-                }
-            }))
-            .unwrap(),
-        );
+        input.space_heat_system = serde_json::from_value(json!(
+            {"heater": {
+                "type": "InstantElecHeater",
+                "Control": "combined",
+                "EnergySupply": "mains elec",
+                "frac_convective": 0.4,
+                "rated_power": 0.1,
+            }
+        }))
+        .unwrap();
         input.zone.get_mut("zone1").unwrap().space_heat_system =
             SystemReference::Single(arcstr::literal!("heater"));
 
@@ -8855,9 +8830,7 @@ mod tests {
                 json!([{"value": null, "repeat": 4}, {"value": 0.95, "repeat": 4}]),
             ),
         );
-        input
-            .heat_source_wet
-            .replace(pcm_battery_hydronic_charging_dict());
+        input.heat_source_wet = pcm_battery_hydronic_charging_dict();
 
         let corpus = build_project(input).unwrap();
 

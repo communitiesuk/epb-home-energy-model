@@ -73,8 +73,9 @@ pub struct Input {
     pub(crate) external_conditions: Arc<ExternalConditionsInput>,
 
     /// Dictionary of available wet heat sources, keyed by user-defined names (e.g., 'boiler', 'hp', 'HeatNetwork', 'hb1'). Other models reference these keys via their heat_source_wet fields.
-    #[validate(custom = validate_optional_map)]
-    pub(crate) heat_source_wet: Option<HeatSourceWet>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[validate(custom = validate_map)]
+    pub(crate) heat_source_wet: HeatSourceWet,
 
     #[validate]
     pub(crate) hot_water_demand: HotWaterDemand,
@@ -88,10 +89,11 @@ pub struct Input {
     #[validate]
     pub(crate) internal_gains: InternalGains,
 
-    #[validate(custom = validate_optional_map)]
-    pub(crate) on_site_generation: Option<OnSiteGeneration>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[validate(custom = validate_map)]
+    pub(crate) on_site_generation: OnSiteGeneration,
 
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[validate(custom = validate_map)]
     pub(crate) pre_heated_water_source: IndexMap<ArcStr, PreHeatedWaterSourceDetails>,
 
@@ -102,11 +104,13 @@ pub struct Input {
     #[validate(custom = validate_map)]
     pub(crate) smart_appliance_controls: IndexMap<ArcStr, SmartApplianceControlDetails>,
 
-    #[validate(custom = validate_optional_map)]
-    pub(crate) space_cool_system: Option<SpaceCoolSystem>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[validate(custom = validate_map)]
+    pub(crate) space_cool_system: SpaceCoolSystem,
 
-    #[validate(custom = validate_optional_map)]
-    pub(crate) space_heat_system: Option<SpaceHeatSystem>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[validate(custom = validate_map)]
+    pub(crate) space_heat_system: SpaceHeatSystem,
 
     #[validate]
     pub(crate) tariff_data: Option<TariffDataInput>,
@@ -129,8 +133,8 @@ pub struct Input {
 }
 
 impl Input {
-    pub fn space_heat_system(&self) -> Option<&SpaceHeatSystem> {
-        self.space_heat_system.as_ref()
+    pub fn space_heat_system(&self) -> &SpaceHeatSystem {
+        &self.space_heat_system
     }
 
     pub fn hot_water_source(&self) -> &HotWaterSource {
@@ -145,8 +149,8 @@ impl Input {
         self.zone.values().map(|z| z.area).sum::<f64>()
     }
 
-    pub fn heat_source_wet(&self) -> Option<&HeatSourceWet> {
-        self.heat_source_wet.as_ref()
+    pub fn heat_source_wet(&self) -> &HeatSourceWet {
+        &self.heat_source_wet
     }
 }
 
@@ -232,66 +236,64 @@ fn validate_shower_waste_water_heat_recovery_systems(
 fn validate_exhaust_air_heat_pump_ventilation_compatibility(
     input: &Input,
 ) -> Result<(), serde_valid::validation::Error> {
-    if let Some(heat_source_wet) = input.heat_source_wet.as_ref() {
-        fn vent_is_incompatible(vent: &MechVentData) -> bool {
-            matches!(
-                vent,
-                MechVentData::IntermittentMev { .. }
-                    | MechVentData::DecentralisedContinuousMev { .. }
-            )
-        }
+    fn vent_is_incompatible(vent: &MechVentData) -> bool {
+        matches!(
+            vent,
+            MechVentData::IntermittentMev { .. } | MechVentData::DecentralisedContinuousMev { .. }
+        )
+    }
 
-        let exhaust_air_source_types = [
-            HeatPumpSourceType::ExhaustAirMEV,
-            HeatPumpSourceType::ExhaustAirMVHR,
-            HeatPumpSourceType::ExhaustAirMixed,
-        ];
+    let exhaust_air_source_types = [
+        HeatPumpSourceType::ExhaustAirMEV,
+        HeatPumpSourceType::ExhaustAirMVHR,
+        HeatPumpSourceType::ExhaustAirMixed,
+    ];
 
-        let exhaust_air_heat_pumps: IndexMap<ArcStr, HeatPumpSourceType> = heat_source_wet
-            .iter()
-            .filter_map(|(name, source)| {
-                if let HeatSourceWetDetails::HeatPump { source_type, .. } = source {
-                    if exhaust_air_source_types.contains(source_type) {
-                        Some((name.into(), *source_type))
-                    } else {
-                        None
-                    }
+    let exhaust_air_heat_pumps: IndexMap<ArcStr, HeatPumpSourceType> = input
+        .heat_source_wet
+        .iter()
+        .filter_map(|(name, source)| {
+            if let HeatSourceWetDetails::HeatPump { source_type, .. } = source {
+                if exhaust_air_source_types.contains(source_type) {
+                    Some((name.into(), *source_type))
                 } else {
                     None
                 }
-            })
-            .collect();
+            } else {
+                None
+            }
+        })
+        .collect();
 
-        if exhaust_air_heat_pumps.is_empty() {
-            return Ok(());
+    if exhaust_air_heat_pumps.is_empty() {
+        return Ok(());
+    }
+
+    let incompatible_vents: IndexMap<ArcStr, &'static str> = input
+        .infiltration_ventilation
+        .mechanical_ventilation
+        .iter()
+        .filter_map(|(vent_name, vent_data)| {
+            vent_is_incompatible(&vent_data.vent_data)
+                .then_some((vent_name.into(), vent_data.vent_data.vent_type()))
+        })
+        .collect();
+
+    if !incompatible_vents.is_empty() {
+        let mut incompatibilities: Vec<ArcStr> = Default::default();
+        for (vent_name, vent_type) in incompatible_vents.iter() {
+            for (heat_source_name, _heat_source_type) in exhaust_air_heat_pumps.iter() {
+                incompatibilities
+                        .push(format!("Exhaust air heat pump '{heat_source_name}' is incompatible with ventilation system '{vent_name}' (vent type: {vent_type})").into());
+            }
         }
 
-        let incompatible_vents: IndexMap<ArcStr, &'static str> = input
-            .infiltration_ventilation
-            .mechanical_ventilation
-            .iter()
-            .filter_map(|(vent_name, vent_data)| {
-                vent_is_incompatible(&vent_data.vent_data)
-                    .then_some((vent_name.into(), vent_data.vent_data.vent_type()))
-            })
-            .collect();
-
-        if !incompatible_vents.is_empty() {
-            let mut incompatibilities: Vec<ArcStr> = Default::default();
-            for (vent_name, vent_type) in incompatible_vents.iter() {
-                for (heat_source_name, _heat_source_type) in exhaust_air_heat_pumps.iter() {
-                    incompatibilities
-                        .push(format!("Exhaust air heat pump '{heat_source_name}' is incompatible with ventilation system '{vent_name}' (vent type: {vent_type})").into());
-                }
-            }
-
-            return custom_validation_error(
+        return custom_validation_error(
                 format!(
                     "System incompatibilities found: {}. Exhaust air heat pumps do not work with Intermittent MEV or Decentralised continuous MEV.",
                     incompatibilities.join("; ")
                 )
             );
-        }
     }
 
     Ok(())
@@ -310,7 +312,6 @@ fn validate_heat_pump_services_temp_flow_limit_upper(
     let heat_pump_names: Vec<ArcStr> = input
         .heat_source_wet
         .iter()
-        .flatten()
         .flat_map(|(name, heat_source)| {
             matches!(heat_source, HeatSourceWetDetails::HeatPump { .. }).then_some(name.clone())
         })
@@ -367,7 +368,7 @@ fn validate_heat_pump_services_temp_flow_limit_upper(
         }
     }
 
-    for (system_name, system) in input.space_heat_system.iter().flatten() {
+    for (system_name, system) in input.space_heat_system.iter() {
         if let SpaceHeatSystemDetails::WetDistribution {
             heat_source:
                 SpaceHeatSystemHeatSource {
@@ -605,7 +606,7 @@ fn validate_energy_supply_fuel_compatibility(
         {
             let mut check = check.lock();
 
-            for (key, hs) in input.heat_source_wet.iter().flatten() {
+            for (key, hs) in input.heat_source_wet.iter() {
                 match hs {
                     HeatSourceWetDetails::HeatPump {
                         energy_supply,
@@ -799,7 +800,7 @@ fn validate_energy_supply_fuel_compatibility(
         {
             let mut check = check.lock();
 
-            for (key, sh) in input.space_heat_system.iter().flatten() {
+            for (key, sh) in input.space_heat_system.iter() {
                 match sh {
                     SpaceHeatSystemDetails::InstantElectricHeater { energy_supply, .. } => {
                         check(
@@ -855,7 +856,7 @@ fn validate_energy_supply_fuel_compatibility(
                 }
             }
 
-            for (key, sc) in input.space_cool_system.iter().flatten() {
+            for (key, sc) in input.space_cool_system.iter() {
                 match sc {
                     SpaceCoolSystemDetails::AirConditioning { energy_supply, .. } => {
                         check(
@@ -875,7 +876,7 @@ fn validate_energy_supply_fuel_compatibility(
             // ovens, etc.) can be electric or gas, and gains_fraction already captures
             // the share of the consumed fuel that ends up as heat in the zone.
 
-            for (key, osg) in input.on_site_generation.iter().flatten() {
+            for (key, osg) in input.on_site_generation.iter() {
                 match osg {
                     PhotovoltaicInputs::WithPanels(PhotovoltaicSystemWithPanels {
                         energy_supply,
