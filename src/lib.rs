@@ -48,6 +48,7 @@ pub use parking_lot::{Mutex as ParkingLotMutex, RwLock as ParkingLotRwLock};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{json, Value};
 use serde_valid::validation::Errors;
+pub use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::fmt::{Debug, Display, Formatter};
 use std::fs::File;
