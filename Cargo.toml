@@ -89,6 +89,7 @@ inherits = "profiling"
 [features]
 cli = ["dep:clap", "dep:tracing-subscriber"]
 use-aws-step-functions = ["aws-sdk-sfn", "tokio", "serde_json/raw_value"]
+fuzzing = ["dep:arbitrary"]
 
 [[bench]]
 name = "sum_bench"

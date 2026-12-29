@@ -227,13 +227,15 @@ impl From<&WaterHeatingEvent> for ScheduleEvent {
 
 /// Data structures representing how schedules can be provided as input (in JSON).
 pub(crate) mod input {
+    #[cfg(feature = "fuzzing")]
+    use arbitrary::Arbitrary;
     use indexmap::IndexMap;
     use itertools::Itertools;
     use serde::{Deserialize, Serialize};
     use serde_valid::Validate;
 
     #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-    #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+    #[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
     pub struct Schedule<T: Copy> {
         pub main: Vec<ScheduleEntry<T>>,
         #[serde(flatten)]
@@ -288,7 +290,7 @@ pub(crate) mod input {
     }
 
     #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-    #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+    #[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
     #[serde(untagged)]
     pub enum ScheduleEntry<T: Copy> {
         Null(()),
@@ -298,7 +300,7 @@ pub(crate) mod input {
     }
 
     #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-    #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+    #[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
     #[serde(untagged)]
     pub enum ScheduleReferenceEntry<T: Copy> {
         Multi(Vec<ScheduleEntry<T>>),
@@ -306,7 +308,7 @@ pub(crate) mod input {
     }
 
     #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-    #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+    #[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
     #[serde(untagged)]
     pub enum ScheduleRepeaterEntry<T> {
         Null(()),
@@ -332,7 +334,7 @@ pub(crate) mod input {
     ///        # Repeat power level 2.5 kW for 8 hours
     ///        {"repeat": 8, "value": 2.5}
     #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-    #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+    #[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
     pub struct ScheduleRepeater<T: Copy> {
         /// Value to repeat or schedule reference
         pub value: ScheduleRepeaterValue<T>,
@@ -342,7 +344,7 @@ pub(crate) mod input {
     }
 
     #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-    #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+    #[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
     #[serde(untagged)]
     pub enum ScheduleRepeaterValue<T: Copy> {
         Reference(String),

@@ -30,6 +30,8 @@ use crate::statistics::np_interp;
 use accurate::{sum::Sum2, traits::*};
 use anyhow::{anyhow, bail};
 use approx::relative_eq;
+#[cfg(feature = "fuzzing")]
+use arbitrary::Arbitrary;
 use arcstr::ArcStr;
 use atomic_float::AtomicF64;
 use educe::Educe;
@@ -573,7 +575,7 @@ impl BufferTank {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub(crate) enum TestLetter {
     A,
     B,

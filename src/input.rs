@@ -3,10 +3,13 @@ use crate::core::heating_systems::heat_pump::TestLetter;
 use crate::core::schedule::{BooleanSchedule, NumericSchedule};
 use crate::core::simulation_time::SimulationTime;
 use crate::core::units::{calculate_thermal_resistance_of_virtual_layer, Orientation360};
+use crate::input::arb::current_hem_version;
 use crate::read_weather_file::ExternalConditions as ExternalConditionsFromFile;
 use crate::HEM_VERSION;
 use anyhow::{anyhow, bail};
 use approx::relative_eq;
+#[cfg(feature = "fuzzing")]
+use arbitrary::Arbitrary;
 use arcstr::ArcStr;
 use educe::Educe;
 use indexmap::{IndexMap, IndexSet};
@@ -36,7 +39,6 @@ const HOURS_IN_YEAR: usize = 8760;
 #[serde_as]
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[cfg_attr(test, derive(PartialEq))]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 #[validate(custom = validate_shower_waste_water_heat_recovery_systems)]
@@ -61,7 +63,7 @@ pub struct Input {
     #[validate(custom = validate_map)]
     pub(crate) cold_water_source: ColdWaterSourceInput,
 
-    #[validate]
+    #[validate(custom = validate_map)]
     pub(crate) control: Control,
 
     #[validate(custom = validate_map)]
@@ -163,9 +165,10 @@ impl Input {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub(crate) struct InputMetadata {
     #[validate(custom = validate_hem_core_version)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = current_hem_version))]
     hem_core_version: ArcStr,
 }
 
@@ -979,7 +982,7 @@ pub(crate) enum FuelCategory {
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct ExternalConditionsInput {
     /// List of external air temperatures, one entry per hour (unit: ˚C)
@@ -1146,7 +1149,7 @@ fn validate_air_temperatures(
 pub(crate) type InternalGains = IndexMap<ArcStr, InternalGainsDetails>;
 
 #[derive(Clone, Debug, Deserialize, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[cfg_attr(test, derive(PartialEq))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InternalGainsDetails {
@@ -1165,7 +1168,7 @@ pub(crate) type ApplianceGains = IndexMap<ArcStr, ApplianceGainsDetails>;
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[cfg_attr(test, derive(PartialEq))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ApplianceGainsDetails {
@@ -1180,6 +1183,7 @@ pub(crate) struct ApplianceGainsDetails {
     pub(crate) standby: Option<f64>,
 
     #[serde(rename = "EnergySupply")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
     pub(crate) energy_supply: ArcStr,
 
     /// Proportion of appliance demand turned into heat gains (dimensionless, 0-1)
@@ -1210,7 +1214,7 @@ pub(crate) struct ApplianceGainsDetails {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct ApplianceGainsEvent {
     /// Hours from start of simulation to when the appliance event begins (unit: hours)
@@ -1230,19 +1234,23 @@ pub struct ApplianceGainsEvent {
 pub type EnergySupplyInput = IndexMap<ArcStr, EnergySupplyDetails>;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(untagged)]
 pub(crate) enum SingleOrMap<T>
 where
-    T: Clone + Debug + DeserializeOwned + Serialize + PartialEq + Validate,
+    T: Clone + Debug + DeserializeOwned + MaybeArbitrary + Serialize + PartialEq + Validate,
 {
     Single(#[validate] T),
-    Map(#[validate(custom = validate_map)] IndexMap<ArcStr, T>),
+    Map(
+        #[validate(custom = validate_map)]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
+        IndexMap<ArcStr, T>,
+    ),
 }
 
 impl<'de, T> Deserialize<'de> for SingleOrMap<T>
 where
-    T: Clone + Debug + DeserializeOwned + Serialize + PartialEq + Validate,
+    T: Clone + Debug + DeserializeOwned + MaybeArbitrary + Serialize + PartialEq + Validate,
 {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -1262,7 +1270,7 @@ where
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 #[validate(custom = validate_priority_for_energy_supply)]
 #[validate(custom = validate_battery_and_diverter_require_electricity)]
@@ -1279,6 +1287,7 @@ pub struct EnergySupplyDetails {
 
     pub factor: Option<CustomEnergySourceFactor>,
 
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_vec_of_placeholder_references))]
     pub(crate) priority: Option<Vec<ArcStr>>,
 
     /// Denotes that this energy supply can export its surplus supply
@@ -1314,8 +1323,10 @@ pub struct EnergySupplyDetails {
     #[validate(exclusive_minimum = 0.)]
     pub(crate) power_limit_export: Option<f64>,
 
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
     pub(crate) tariff: Option<ArcStr>,
 
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
     pub(crate) tariff_export: Option<ArcStr>,
 }
 
@@ -1444,7 +1455,7 @@ pub(crate) fn validate_power_limit_export_requires_export_capable(
 // (It's also hard to see some of these as types of fuel)
 // We expect to reach more clarity when the input specification is finalised.
 #[derive(Clone, Copy, Debug, Deserialize_enum_str, Eq, Hash, PartialEq, Serialize_enum_str)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "snake_case")]
 pub enum FuelType {
     Electricity,
@@ -1533,7 +1544,7 @@ impl FuelType {
 const ELECTRIC_FUELS: [FuelType; 2] = [FuelType::Electricity, FuelType::Custom];
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum EnergySupplyType {
     #[serde(rename = "mains elec")]
     Electricity,
@@ -1560,7 +1571,7 @@ pub enum EnergySupplyType {
     HeatNetwork,
 
     #[serde(untagged)]
-    Other(ArcStr),
+    Other(#[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr))] ArcStr),
 }
 
 impl Display for EnergySupplyType {
@@ -1584,18 +1595,20 @@ impl From<EnergySupplyType> for ArcStr {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "PascalCase")]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EnergyDiverter {
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
     pub(crate) heat_source: ArcStr,
     /// Reference to a control schedule of maximum temperature setpoints. References a key in $.Control.
     #[serde(rename = "Controlmax")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
     pub(crate) control_max: ArcStr,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum StorageTankType {
     #[serde(rename = "hw cylinder")]
     HotWaterCylinder,
@@ -1611,7 +1624,7 @@ impl StorageTankType {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct ElectricBattery {
     /// Usable energy storage capacity of the battery when new, after any reserve held back by the
@@ -1662,7 +1675,7 @@ pub struct ElectricBattery {
 }
 
 #[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "lowercase")]
 pub enum BatteryLocation {
     Inside,
@@ -1670,7 +1683,7 @@ pub enum BatteryLocation {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct CustomEnergySourceFactor {
     #[serde(rename = "Emissions Factor kgCO2e/kWh")]
@@ -1686,7 +1699,7 @@ pub struct CustomEnergySourceFactor {
 pub type ColdWaterSourceInput = IndexMap<ArcStr, ColdWaterSourceDetails>;
 
 #[derive(Clone, Debug, Deserialize, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[cfg_attr(test, derive(PartialEq))]
 #[serde(deny_unknown_fields)]
 pub struct ColdWaterSourceDetails {
@@ -1719,7 +1732,7 @@ pub(crate) type Control = IndexMap<ArcStr, ControlDetails>;
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(tag = "type")]
 #[validate(custom = validate_logic_type_for_charge_target)]
 pub enum ControlDetails {
@@ -1849,6 +1862,7 @@ pub enum ControlDetails {
 
 #[derive(Clone, Copy, Debug, Deserialize_enum_str, PartialEq, Serialize_enum_str)]
 #[cfg_attr(test, derive(Eq, Hash))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "lowercase")]
 pub enum SetpointChangeDirection {
     Rising,
@@ -1879,7 +1893,7 @@ fn validate_logic_type_for_charge_target(
 
 /// Enum to encapsulate possible combinations of setpoint data
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(untagged)]
 #[validate(custom = validate_setpoint_bounds)]
 pub enum SetpointBoundsInput {
@@ -1919,7 +1933,7 @@ fn validate_setpoint_bounds(
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(untagged)]
 pub enum ChargeLevel {
     Single(f64),
@@ -1928,7 +1942,7 @@ pub enum ChargeLevel {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct ExternalSensor {
     #[validate]
@@ -1936,7 +1950,7 @@ pub struct ExternalSensor {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ExternalSensorCorrelation {
     /// External temperature data point for the corresponding maximum charge level (unit: Celsius)
@@ -1950,11 +1964,12 @@ pub(crate) struct ExternalSensorCorrelation {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub struct ControlCombinations {
     pub(crate) main: ControlCombination,
 
     #[serde(flatten)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
     pub(crate) references: IndexMap<ArcStr, ControlCombination>,
 }
 
@@ -1981,12 +1996,13 @@ impl Index<&str> for ControlCombinations {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct ControlCombination {
     pub(crate) operation: ControlCombinationOperation,
 
     #[validate(custom = validate_length_minimum_one)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::vec_of_placeholder_references))]
     pub(crate) controls: Vec<ArcStr>,
 }
 
@@ -2010,7 +2026,7 @@ fn validate_length_minimum<const T: usize>(
 }
 
 #[derive(Clone, Copy, Debug, Deserialize_enum_str, PartialEq, Serialize_enum_str)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "UPPERCASE")]
 pub(crate) enum ControlCombinationOperation {
     And,
@@ -2023,51 +2039,59 @@ pub(crate) enum ControlCombinationOperation {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(untagged)]
 pub enum NumericScheduleOrControlReference {
     Schedule(NumericSchedule),
-    ControlReference(ArcStr),
+    ControlReference(
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))] ArcStr,
+    ),
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "snake_case")]
 pub enum ChargeTargetScheduleOrControlReference {
     // the ordering here is significant in case JSON containing fields from both variants is passed
     /// The name of the control specifying when the charge control is active
-    ChargeTimeControl(ArcStr),
+    ChargeTimeControl(
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))] ArcStr,
+    ),
     /// NB. The `Schedule` variant here has been marked as being deprecated in the upstream Python as of 1.0.0-alpha9.
     /// List of boolean values where true means 'on' (one entry per hour)
     Schedule(BooleanSchedule),
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct SmartApplianceBattery {
     /// Dictionary of lists containing the battery state of charge for each timestep for each energy supply
     #[validate(custom = validate_battery_state_fractions)]
     #[validate(custom = |v| validate_all_sublists_non_empty(v, "SmartApplianceBattery"))]
     #[validate(custom = |v| validate_map_non_empty(v, "SmartApplianceBattery"))]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
     pub battery_state_of_charge: IndexMap<ArcStr, Vec<f64>>,
 
     /// Dictionary of lists containing energy sent to the battery from generation for each timestep for each energy supply (unit: kWh)
     #[serde(default)]
     #[validate(custom = |v| validate_all_sublists_non_empty(v, "SmartApplianceBattery"))]
     #[validate(custom = |v| validate_map_non_empty(v, "SmartApplianceBattery"))]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
     pub energy_into_battery_from_generation: IndexMap<ArcStr, Vec<f64>>,
 
     /// Dictionary of lists containing energy sent to the battery from the grid for each timestep for each energy supply (unit: kWh)
     #[serde(default)]
     #[validate(custom = |v| validate_all_sublists_non_empty(v, "SmartApplianceBattery"))]
     #[validate(custom = |v| validate_map_non_empty(v, "SmartApplianceBattery"))]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
     pub energy_into_battery_from_grid: IndexMap<ArcStr, Vec<f64>>,
 
     /// Dictionary of lists containing energy drawn from the battery for each timestep for each energy supply (unit: kWh)
     #[serde(default)]
     #[validate(custom = |v| validate_all_sublists_non_empty(v, "SmartApplianceBattery"))]
     #[validate(custom = |v| validate_map_non_empty(v, "SmartApplianceBattery"))]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
     pub energy_out_of_battery: IndexMap<ArcStr, Vec<f64>>,
 }
 
@@ -2132,7 +2156,7 @@ impl ControlDetails {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "snake_case")]
 pub enum ControlLogicType {
     #[default]
@@ -2145,7 +2169,7 @@ pub enum ControlLogicType {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SmartApplianceControlDetails {
     /// List of names of all appliance objects in the simulation
@@ -2158,11 +2182,13 @@ pub(crate) struct SmartApplianceControlDetails {
 
     /// Dictionary of lists containing demand per end user for each timestep for each energy supply (unit: W)
     #[validate(custom = |v| validate_all_sublists_non_empty(v, "SmartApplianceControlDetails"))]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
     pub(crate) non_appliance_demand_24hr: IndexMap<ArcStr, Vec<f64>>,
 
     /// Dictionary of lists containing expected power for appliances for each energy supply, for the entire length of the simulation (unit: W)
     #[validate(custom = |v| validate_all_sublists_non_empty(v, "SmartApplianceControlDetails"))]
     #[validate(custom = |v| validate_map_non_empty(v, "SmartApplianceControlDetails"))]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
     pub(crate) power_timeseries: IndexMap<ArcStr, Vec<f64>>,
 
     /// Timestep of the power time series (unit: hours)
@@ -2185,7 +2211,7 @@ fn validate_map_non_empty<T, U>(
 pub type HotWaterSource = IndexMap<ArcStr, HotWaterSourceDetails>;
 
 #[derive(Clone, Deserialize_enum_str, PartialEq, Debug, Serialize_enum_str)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum BoilerHotWaterTest {
     #[serde(rename = "M&L")]
     ML,
@@ -2198,7 +2224,7 @@ pub enum BoilerHotWaterTest {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize_enum_str, PartialEq, Serialize_enum_str)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum CombiBoilerType {
     #[default]
     Instantaneous,
@@ -2207,7 +2233,7 @@ pub enum CombiBoilerType {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize_enum_str, PartialEq, Serialize_enum_str, Default)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum CombiKeepHotFuel {
     #[default]
     MainBoilerFuel,
@@ -2216,16 +2242,19 @@ pub enum CombiKeepHotFuel {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Validate, PartialEq)]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[validate(custom = validate_heat_source_positions)]
 #[validate(custom = check_integral_heat_exchanger_for_storage_tank)]
 #[validate(custom = validate_heat_source)]
 pub struct StorageTankDetails {
     #[serde(rename = "ColdWaterSource")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
     pub(crate) cold_water_source: ArcStr,
 
     /// Map of heating systems connected to the storage tank
     #[serde(rename = "HeatSource")]
     #[validate(custom = validate_map)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
     pub(crate) heat_source: IndexMap<ArcStr, HotWaterHeatSource>,
 
     /// Measured standby losses due to cylinder insulation at standardised conditions (unit: kWh/24h)
@@ -2257,18 +2286,22 @@ impl StorageTankDetails {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[validate(custom = check_integral_heat_exchanger_for_smart_hot_water_tank)]
 #[validate(custom = validate_thermostat_positions_absent)]
 pub struct SmartHotWaterTankDetails {
     #[serde(rename = "ColdWaterSource")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
     pub(crate) cold_water_source: ArcStr,
 
     #[serde(rename = "EnergySupply_pump")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
     pub(crate) energy_supply_pump: ArcStr,
 
     /// Dictionary of heating systems connected to the smart hot water tank
     #[serde(rename = "HeatSource")]
     #[validate(custom = validate_map)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
     pub(crate) heat_source: IndexMap<ArcStr, HotWaterHeatSource>,
 
     /// Daily standby losses due to tank insulation at standardised conditions (unit: kWh/24h)
@@ -2298,6 +2331,7 @@ pub struct SmartHotWaterTankDetails {
     pub(crate) primary_pipework: Option<Vec<WaterPipeworkSimple>>,
 
     /// Reference to a control schedule of maximum state of charge values
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
     pub(crate) temp_setpnt_max: ArcStr,
 
     /// Temperature below which water is considered unusable (unit: ˚C)
@@ -2408,7 +2442,7 @@ where
 /// both via the same tank handling as HotWaterSource.
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum PreHeatedWaterSourceDetails {
     StorageTank(StorageTankDetails),
@@ -2440,7 +2474,7 @@ impl PreHeatedWaterSourceDetails {
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, Educe, PartialEq, Serialize, Validate)]
 #[educe(Default)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(tag = "type")]
 #[validate(custom = validate_dhw_tests_inputs)]
 pub enum HotWaterSourceDetails {
@@ -2456,9 +2490,11 @@ pub enum HotWaterSourceDetails {
     },
     CombiBoiler {
         #[serde(rename = "ColdWaterSource")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         cold_water_source: ArcStr,
 
         #[serde(rename = "HeatSourceWet")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         heat_source_wet: ArcStr,
 
         // TODO: From python
@@ -2505,9 +2541,11 @@ pub enum HotWaterSourceDetails {
     #[serde(rename = "HIU")]
     Hiu {
         #[serde(rename = "ColdWaterSource")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         cold_water_source: ArcStr,
 
         #[serde(rename = "HeatSourceWet")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         heat_source_wet: ArcStr,
 
         /// Temperature setpoint for the HIU hot water output (unit: ˚C)
@@ -2524,9 +2562,11 @@ pub enum HotWaterSourceDetails {
         efficiency: f64,
 
         #[serde(rename = "EnergySupply")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         energy_supply: ArcStr,
 
         #[serde(rename = "ColdWaterSource")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         cold_water_source: ArcStr,
 
         /// Temperature setpoint for the point-of-use water heater output (unit: ˚C)
@@ -2536,9 +2576,11 @@ pub enum HotWaterSourceDetails {
     },
     HeatBattery {
         #[serde(rename = "ColdWaterSource")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         cold_water_source: ArcStr,
 
         #[serde(rename = "HeatSourceWet")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         heat_source_wet: ArcStr,
 
         /// Temperature setpoint for the heat battery hot water output (unit: ˚C)
@@ -2579,6 +2621,7 @@ impl HotWaterSourceDetails {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(tag = "combi_boiler_type")]
 pub enum CombiTypeSpecificDetails {
     #[default]
@@ -2592,6 +2635,7 @@ pub enum CombiTypeSpecificDetails {
 
         /// Reference to a time control object containing a schedule of booleans describing when a combi boiler keep-hot facility is on.
         #[serde(rename = "Control_keep_hot")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
         control_keep_hot: Option<ArcStr>,
     },
     Storage {
@@ -2791,30 +2835,36 @@ fn validate_thermostat_positions_absent(
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(untagged)]
 pub(crate) enum ControlReferences {
     Unified {
         /// Reference to a control schedule with lower and upper temperature setpoints.
         #[serde(rename = "Control")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         control: ArcStr,
     },
     Bounded {
         /// Reference to a control schedule of minimum temperature setpoints
         #[serde(rename = "Controlmin")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         control_min: ArcStr,
 
         /// Reference to a control schedule of maximum temperature setpoints
         #[serde(rename = "Controlmax")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         control_max: ArcStr,
     },
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(untagged)]
 pub(crate) enum VentAdjustControlReferences {
     Unified {
         /// Reference to a control schedule with lower and upper temperature setpoints
         #[serde(rename = "Control_VentAdjust")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         control_vent_adjust: ArcStr,
     },
     /// N.B. this option is marked as deprecated as of 1.0.0-alpha9 in the Python
@@ -2825,15 +2875,18 @@ pub(crate) enum VentAdjustControlReferences {
     /// can emit a note of the deprecated form of input to consumers of this library.
     Bounded {
         #[serde(rename = "Control_VentAdjustMin")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
         control_vent_adjust_min: Option<ArcStr>,
+
         #[serde(rename = "Control_VentAdjustMax")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
         control_vent_adjust_max: Option<ArcStr>,
     },
 }
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(tag = "type")]
 pub(crate) enum HotWaterHeatSource {
     ImmersionHeater {
@@ -2842,6 +2895,7 @@ pub(crate) enum HotWaterHeatSource {
         power: f64,
 
         #[serde(rename = "EnergySupply")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         energy_supply: ArcStr,
 
         /// Vertical position of the heater within the tank, as a fraction of the tank height (0 = bottom, 1 = top). Dimensionless.
@@ -2902,6 +2956,7 @@ pub(crate) enum HotWaterHeatSource {
         power_pump_control: f64,
 
         #[serde(rename = "EnergySupply")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         energy_supply: ArcStr,
 
         /// Tilt angle (inclination) of the solar thermal panel from horizontal,
@@ -2926,6 +2981,7 @@ pub(crate) enum HotWaterHeatSource {
 
         /// Reference to a control schedule of maximum temperature setpoints. References a key in $.Control.
         #[serde(rename = "Controlmax")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         control_max: ArcStr,
     },
     #[serde(rename = "HeatSourceWet")]
@@ -2936,6 +2992,7 @@ pub(crate) enum HotWaterHeatSource {
         heater_position: f64,
 
         /// User-defined name for this heat source.
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         name: ArcStr,
 
         /// Upper operating limit for flow temperature (unit: °C). Required where the heat source
@@ -2957,6 +3014,7 @@ pub(crate) enum HotWaterHeatSource {
     #[serde(rename = "HeatPump_HWOnly")]
     HeatPumpHotWaterOnly {
         #[serde(rename = "EnergySupply")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         energy_supply: ArcStr,
 
         /// Standing heat loss (unit: kWh/day)
@@ -3060,7 +3118,7 @@ impl HotWaterHeatSource {
 /// This affects the ambient temperature used for heat loss calculations
 /// in the collector loop piping.
 #[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum SolarCollectorLoopLocation {
     #[serde(rename = "OUT")]
     Out,
@@ -3074,7 +3132,7 @@ pub enum SolarCollectorLoopLocation {
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct HeatPumpHotWaterTestData {
     #[serde(rename = "L")]
@@ -3085,7 +3143,7 @@ pub struct HeatPumpHotWaterTestData {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HeatPumpHotWaterOnlyTestDatum {
     /// CoP measured during EN 16147 test
@@ -3115,7 +3173,7 @@ pub(crate) struct HeatPumpHotWaterOnlyTestDatum {
 
 #[skip_serializing_none]
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct WaterPipeworkSimple {
     pub location: WaterPipeworkLocation,
@@ -3141,7 +3199,7 @@ pub struct WaterPipeworkSimple {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct WaterPipework {
     /// Location of the pipework (internal or external)
@@ -3201,7 +3259,7 @@ impl TryFrom<WaterPipeworkSimple> for WaterPipework {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum WaterPipeworkLocation {
     #[serde(rename = "internal")]
     Internal,
@@ -3211,7 +3269,7 @@ pub enum WaterPipeworkLocation {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum PipeworkContents {
     #[serde(rename = "water")]
     Water,
@@ -3221,7 +3279,7 @@ pub enum PipeworkContents {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[cfg_attr(test, derive(PartialEq))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HotWaterDemand {
@@ -3243,9 +3301,13 @@ pub(crate) struct HotWaterDemand {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[validate]
-pub struct Showers(#[validate(custom = validate_map)] pub IndexMap<ArcStr, Shower>);
+pub struct Showers(
+    #[validate(custom = validate_map)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
+    pub IndexMap<ArcStr, Shower>,
+);
 
 impl Showers {
     /// Provide shower field names as strings.
@@ -3262,7 +3324,7 @@ impl Showers {
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields, tag = "type")]
 pub enum Shower {
     MixerShower {
@@ -3271,10 +3333,12 @@ pub enum Shower {
         flowrate: f64,
 
         #[serde(rename = "ColdWaterSource")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         cold_water_source: ArcStr,
 
         /// Reference to HotWaterSource object that provides hot water to this shower. If only one HotWaterSource is defined, then this will be assumed by default
         #[serde(rename = "HotWaterSource")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
         hot_water_source: Option<ArcStr>,
 
         #[serde(flatten)]
@@ -3287,19 +3351,22 @@ pub enum Shower {
         rated_power: f64,
 
         #[serde(rename = "ColdWaterSource")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         cold_water_source: ArcStr,
 
         #[serde(rename = "EnergySupply")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         energy_supply: ArcStr,
     },
 }
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub struct MixerShowerWwhrsConfiguration {
     /// Reference to a key in Input.WWHRS
     #[serde(rename = "WWHRS")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
     pub(crate) waste_water_heat_recovery_system: ArcStr,
 
     /// WWHRS system configuration for this shower connection
@@ -3313,7 +3380,7 @@ pub struct MixerShowerWwhrsConfiguration {
 ///    B - Only shower gets pre-heated water
 ///    C - Only water heating system gets pre-heated water
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub(crate) enum WwhrsConfiguration {
     #[serde(rename = "A")]
     #[default]
@@ -3327,12 +3394,16 @@ pub(crate) enum WwhrsConfiguration {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-pub struct Baths(#[validate(custom = validate_map)] pub IndexMap<ArcStr, BathDetails>);
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
+pub struct Baths(
+    #[validate(custom = validate_map)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
+    pub IndexMap<ArcStr, BathDetails>,
+);
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct BathDetails {
     /// Volume held by bath (unit: litre)
@@ -3340,10 +3411,12 @@ pub struct BathDetails {
     pub(crate) size: f64,
 
     #[serde(rename = "ColdWaterSource")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
     pub(crate) cold_water_source: ArcStr,
 
     /// Reference to HotWaterSource object that provides hot water to this bath. If only one HotWaterSource is defined, then this will be assumed by default
     #[serde(rename = "HotWaterSource")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
     pub(crate) hot_water_source: Option<ArcStr>,
 
     /// Tap/outlet flow rate (unit: litre/minute)
@@ -3352,13 +3425,17 @@ pub struct BathDetails {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
-pub struct OtherWaterUses(#[validate(custom = validate_map)] pub IndexMap<ArcStr, OtherWaterUse>);
+pub struct OtherWaterUses(
+    #[validate(custom = validate_map)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
+    pub IndexMap<ArcStr, OtherWaterUse>,
+);
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct OtherWaterUse {
     /// Tap/outlet flow rate (unit: litre/minute)
@@ -3366,19 +3443,25 @@ pub struct OtherWaterUse {
     pub(crate) flowrate: f64,
 
     #[serde(rename = "ColdWaterSource")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
     pub(crate) cold_water_source: ArcStr,
 
     /// Reference to HotWaterSource object that provides hot water to this tapping point. If only one HotWaterSource is defined, then this will be assumed by default
     #[serde(rename = "HotWaterSource")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
     pub(crate) hot_water_source: Option<ArcStr>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(untagged)]
 pub enum WaterDistribution {
     List(#[validate] Vec<WaterPipeworkSimple>),
-    Map(#[validate(custom = validate_map)] IndexMap<ArcStr, Vec<WaterPipeworkSimple>>),
+    Map(
+        #[validate(custom = validate_map)]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
+        IndexMap<ArcStr, Vec<WaterPipeworkSimple>>,
+    ),
 }
 
 impl Default for WaterDistribution {
@@ -3397,7 +3480,7 @@ impl WaterDistribution {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[cfg_attr(test, derive(PartialEq))]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct WaterHeatingEvents {
@@ -3406,25 +3489,29 @@ pub(crate) struct WaterHeatingEvents {
     #[validate(minimum = 0)]
     #[validate(maximum = 365)]
     pub(crate) start_day: Option<u32>,
+
     /// Dictionary of shower water heating events, where keys are shower names and values are lists of events
     #[serde(default)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
     #[validate(custom = validate_map)]
     pub(crate) shower: IndexMap<ArcStr, Vec<WaterHeatingEvent>>,
 
     /// Dictionary of bath water heating events, where keys are bath names and values are lists of events
     #[serde(default)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
     #[validate(custom = validate_map)]
     pub(crate) bath: IndexMap<ArcStr, Vec<WaterHeatingEvent>>,
 
     /// Dictionary of other water heating events (e.g., taps, sinks), where keys are event names and values are lists of events
     #[serde(default)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
     #[validate(custom = validate_map)]
     pub(crate) other: IndexMap<ArcStr, Vec<WaterHeatingEvent>>,
 }
 
 #[skip_serializing_none]
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct WaterHeatingEvent {
     /// Hours from start of simulation to when the water heating event begins (unit: hours)
@@ -3449,7 +3536,7 @@ pub type SpaceHeatSystem = IndexMap<ArcStr, SpaceHeatSystemDetails>;
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(tag = "type")]
 #[validate(custom = validate_constants_for_instant_electric_heater)]
 #[validate(custom = validate_thermal_mass_not_set_for_fancoil)]
@@ -3457,9 +3544,11 @@ pub enum SpaceHeatSystemDetails {
     #[serde(rename = "InstantElecHeater")]
     InstantElectricHeater {
         #[serde(rename = "EnergySupply")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         energy_supply: ArcStr,
 
         #[serde(rename = "Control")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         control: ArcStr,
 
         /// Convective fraction for heating
@@ -3497,6 +3586,7 @@ pub enum SpaceHeatSystemDetails {
     #[serde(rename = "ElecStorageHeater")]
     ElectricStorageHeater {
         #[serde(rename = "ControlCharger")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         control_charger: ArcStr,
 
         /// Maximum output of the electric storage heater. (Unit: kW)
@@ -3512,11 +3602,13 @@ pub enum SpaceHeatSystemDetails {
         dry_core_min_output: Vec<[f64; 2]>,
 
         #[serde(rename = "EnergySupply")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         energy_supply: ArcStr,
 
         air_flow_type: ElectricStorageHeaterAirFlowType,
 
         #[serde(rename = "Control")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         control: ArcStr,
 
         /// Fan power (unit: W)
@@ -3551,6 +3643,7 @@ pub enum SpaceHeatSystemDetails {
 
         /// The zone where the unit(s) is/are installed
         #[serde(rename = "Zone")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         zone: ArcStr,
     },
     WetDistribution {
@@ -3595,13 +3688,16 @@ pub enum SpaceHeatSystemDetails {
         thermal_mass: Option<f64>,
 
         #[serde(rename = "Control")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         control: ArcStr,
 
         #[serde(rename = "EnergySupply")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
         energy_supply: Option<ArcStr>,
 
         /// Zone in which the emitters are located. References a key in $.Zone
         #[serde(rename = "Zone")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         zone: ArcStr,
 
         #[serde(flatten)]
@@ -3619,14 +3715,17 @@ pub enum SpaceHeatSystemDetails {
         heat_source: SpaceHeatSystemHeatSource,
 
         #[serde(rename = "Control")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         control: ArcStr,
     },
     #[serde(rename = "DryElectricUnderfloorHeating")]
     DryElectricUnderfloorHeater {
         #[serde(rename = "EnergySupply")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         energy_supply: ArcStr,
 
         #[serde(rename = "Control")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         control: ArcStr,
 
         /// Convective fraction for heating
@@ -3670,6 +3769,7 @@ impl SpaceHeatSystemDetails {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(untagged)]
 pub enum UnderfloorHeaterConstantFields {
     Absolute {
@@ -3687,6 +3787,7 @@ pub enum UnderfloorHeaterConstantFields {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(untagged)]
 pub enum UnderfloorHeaterThermalMassFields {
     Absolute {
@@ -3801,12 +3902,12 @@ fn validate_dry_core_output(
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(untagged)]
 pub enum FlowData {
     Variable {
         #[serde(rename = "variable_flow")]
-        #[cfg_attr(feature = "arbitrary", arbitrary(value = MustBe!(true)))]
+        #[cfg_attr(feature = "fuzzing", arbitrary(value = MustBe!(true)))]
         _variable_flow: MustBe!(true),
 
         /// Maximum flow rate allowed (unit: litres/min)
@@ -3819,7 +3920,7 @@ pub enum FlowData {
     },
     Design {
         #[serde(rename = "variable_flow")]
-        #[cfg_attr(feature = "arbitrary", arbitrary(value = MustBe!(false)))]
+        #[cfg_attr(feature = "fuzzing", arbitrary(value = MustBe!(false)))]
         _variable_flow: MustBe!(false),
 
         /// Constant flow rate if the heat source can't modulate flow rate (unit: l/s)
@@ -3829,7 +3930,7 @@ pub enum FlowData {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(tag = "wet_emitter_type", rename_all = "lowercase")]
 pub enum WetEmitter {
     Radiator {
@@ -3883,6 +3984,7 @@ pub enum WetEmitter {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(untagged)]
 pub enum LengthBasedRadiatorFields {
     // variant ordering here should be taken as significant
@@ -3945,6 +4047,7 @@ impl LengthBasedRadiatorFields {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub struct ThermalMassFields {
     /// Thermal mass per meter length of the radiator (unit: kWh/K/m)
     #[validate(exclusive_minimum = 0.)]
@@ -3956,6 +4059,7 @@ pub struct ThermalMassFields {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(untagged)]
 pub enum ConstantFields {
     // ordering here is necessary as c_per_m takes precedence - enum necessary to make typing enforce at least one match
@@ -4021,7 +4125,7 @@ const fn default_n_units() -> usize {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
 #[validate(custom = validate_fancoil_test_data)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub struct FancoilTestData {
     #[validate]
     pub(crate) fan_speed_data: Vec<FanSpeedData>,
@@ -4061,7 +4165,7 @@ fn validate_fancoil_test_data(
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub(crate) struct FanSpeedData {
     /// Difference in temperature between the hot water supplied to the fan coil and the air in the room (unit: Kelvin)
     #[validate(exclusive_minimum = 0.)]
@@ -4121,9 +4225,10 @@ fn validate_all_items_in_option<T: Validate>(
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct SpaceHeatSystemHeatSource {
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
     pub(crate) name: ArcStr,
 
     /// Upper operating limit for flow temperature (unit: °C). Required for a wet distribution
@@ -4134,7 +4239,7 @@ pub struct SpaceHeatSystemHeatSource {
 
 #[skip_serializing_none]
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct EcoDesignController {
     pub(crate) ecodesign_control_class: EcoDesignControllerClass,
@@ -4154,7 +4259,7 @@ pub struct EcoDesignController {
 
 #[derive(Clone, Copy, Debug, Deserialize_repr, PartialEq, Serialize_repr)]
 #[repr(u8)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub(crate) enum EcoDesignControllerClass {
     /// On/off room thermostat
     ClassI = 1,
@@ -4182,7 +4287,7 @@ pub(crate) enum EcoDesignControllerClass {
 }
 
 #[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "lowercase")]
 pub enum MVHRLocation {
     Inside,
@@ -4190,7 +4295,7 @@ pub enum MVHRLocation {
 }
 
 #[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "kebab-case")]
 pub enum ElectricStorageHeaterAirFlowType {
     FanAssisted,
@@ -4201,13 +4306,14 @@ pub type ZoneDictionary = IndexMap<ArcStr, ZoneInput>;
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 #[validate(custom = validate_system_list_no_duplicates)]
 pub struct ZoneInput {
     /// Map of building elements present in the zone (e.g. walls, floors, windows, etc.).
     #[serde(rename = "BuildingElement")]
     #[validate(custom = validate_map)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
     pub(crate) building_elements: IndexMap<ArcStr, BuildingElement>,
 
     /// Cooling system details of the zone. References a key in $.SpaceCoolSystem
@@ -4264,14 +4370,15 @@ fn validate_system_list_no_duplicates(
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(untagged)]
 pub(crate) enum SystemReference {
     None(()),
-    Single(ArcStr),
+    Single(#[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))] ArcStr),
     Multiple(
         #[validate(unique_items)]
         #[validate(min_items = 1)]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::vec_of_placeholder_references))]
         Vec<ArcStr>,
     ),
 }
@@ -4310,7 +4417,7 @@ impl IntoIterator for SystemReference {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum SpaceHeatControlType {
     #[serde(rename = "livingroom")]
     LivingRoom,
@@ -4320,7 +4427,7 @@ pub enum SpaceHeatControlType {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "lowercase")]
 pub enum ZoneTemperatureControlBasis {
     // for dry-build temperature
@@ -4336,7 +4443,7 @@ pub const PITCH_LIMIT_HORIZ_FLOOR: f64 = 120.0;
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(tag = "type")]
 #[validate(custom = validate_u_value_and_thermal_resistance_floor_construction)]
 #[validate(custom = validate_max_window_open_area_for_transparent)]
@@ -4395,6 +4502,7 @@ pub enum BuildingElement {
         u_value_input: UValueInput,
 
         #[serde(rename = "Control_WindowOpenable")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
         control_window_openable: Option<ArcStr>,
 
         /// Tilt angle of the surface from horizontal, between 0 and 180, where 0 means the external surface is facing up, 90 means the external surface is vertical and 180 means the external surface is facing down (unit: ˚
@@ -4572,7 +4680,7 @@ pub enum BuildingElement {
 
 /// Enum to encapsulate when either u_value or thermal_resistance_construction should be provided, but not both
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(untagged)]
 pub enum UValueInput {
     UValue {
@@ -4588,7 +4696,7 @@ pub enum UValueInput {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(tag = "party_wall_cavity_type", rename_all = "snake_case")]
 pub enum PartyWallCavityData {
     /// Solid wall or structurally insulated panel
@@ -4848,7 +4956,7 @@ impl GroundBuildingElement for GroundBuildingElementJsonValue<'_> {
 
 /// Types of party wall cavity configurations
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PartyWallCavityType {
     /// Solid wall or structurally insulated panel
@@ -4906,7 +5014,7 @@ impl PartyWallCavityData {
 
 /// Types of party wall lining
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "snake_case")]
 pub enum PartyWallLiningType {
     WetPlaster,
@@ -4914,7 +5022,7 @@ pub enum PartyWallLiningType {
 }
 
 #[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum MassDistributionClass {
     D,
     E,
@@ -4925,7 +5033,7 @@ pub enum MassDistributionClass {
 /// A real openable section of a window unit (e.g. an opening sash, a casement,
 /// or a top-light), described by its openable area, free area height and mid-height.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct WindowPart {
     /// Vertical extent of this openable sections free area (unit m)
@@ -4943,7 +5051,7 @@ pub struct WindowPart {
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct WindowTreatment {
     #[serde(rename = "type")]
@@ -4962,14 +5070,17 @@ pub struct WindowTreatment {
 
     /// Irradiation level above which the window treatment is assumed to be closed (unit: W/m²). References a key in $.Control.
     #[serde(rename = "Control_closing_irrad")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
     pub(crate) control_closing_irrad: Option<ArcStr>,
 
     /// Irradiation level below which a window treatment is assumed to be open (unit: W/m²). References a key in $.Control.
     #[serde(rename = "Control_opening_irrad")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
     pub(crate) control_opening_irrad: Option<ArcStr>,
 
     /// Reference to a time control object containing a schedule of booleans describing when a window treatment is open. References a key in $.Control.
     #[serde(rename = "Control_open")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
     pub(crate) control_open: Option<ArcStr>,
 
     /// Whether the window treatment is open at the start of the simulation; its controls change
@@ -4983,7 +5094,7 @@ pub struct WindowTreatment {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields, rename_all = "lowercase")]
 pub enum WindowTreatmentType {
     Curtains,
@@ -4991,7 +5102,7 @@ pub enum WindowTreatmentType {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum WindowTreatmentControl {
     Manual,
@@ -5015,7 +5126,7 @@ impl WindowTreatmentControl {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(tag = "floor_type")]
 #[validate(custom = validate_smart_air_brick_inputs)]
 pub enum FloorData {
@@ -5049,6 +5160,7 @@ pub enum FloorData {
         /// Reference to a SetpointTimeControl for smart air brick opening ratios (0-1)
         /// Name of a SetpointTimeControl defining smart air brick opening ratios (0 = fully closed, 1 = fully open)
         #[serde(default, rename = "Control_smart_air_brick")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
         control_smart_air_brick: Option<ArcStr>,
 
         /// Status of underfloor vents during airtightness test
@@ -5119,7 +5231,7 @@ fn validate_smart_air_brick_inputs(
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum WindShieldLocation {
     Sheltered,
     Average,
@@ -5127,7 +5239,7 @@ pub enum WindShieldLocation {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(tag = "type")]
 pub enum EdgeInsulation {
     #[serde(rename = "horizontal")]
@@ -5153,15 +5265,19 @@ pub enum EdgeInsulation {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(untagged)]
 pub enum ThermalBridging {
-    Elements(#[validate(custom = validate_map)] IndexMap<ArcStr, ThermalBridgingDetails>),
+    Elements(
+        #[validate(custom = validate_map)]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
+        IndexMap<ArcStr, ThermalBridgingDetails>,
+    ),
     Number(f64),
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum ThermalBridgingDetails {
     #[serde(rename = "ThermalBridgeLinear")]
@@ -5184,7 +5300,7 @@ pub enum ThermalBridgingDetails {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum HeatingControlType {
     #[serde(rename = "SeparateTimeAndTempControl")]
     SeparateTimeAndTemperatureControl,
@@ -5195,7 +5311,7 @@ pub enum HeatingControlType {
 pub(crate) type SpaceCoolSystem = IndexMap<ArcStr, SpaceCoolSystemDetails>;
 
 #[derive(Clone, Debug, Deserialize, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[cfg_attr(test, derive(PartialEq))]
 #[serde(tag = "type", deny_unknown_fields)]
 pub(crate) enum SpaceCoolSystemDetails {
@@ -5214,9 +5330,11 @@ pub(crate) enum SpaceCoolSystemDetails {
         frac_convective: f64,
 
         #[serde(rename = "EnergySupply")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         energy_supply: ArcStr,
 
         #[serde(rename = "Control")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         control: ArcStr,
     },
 }
@@ -5230,7 +5348,7 @@ impl SpaceCoolSystemDetails {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum WaterHeatingSchedule {
     AllDay,
     HeatingHours,
@@ -5240,7 +5358,7 @@ pub type HeatSourceWet = IndexMap<ArcStr, HeatSourceWetDetails>;
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[allow(clippy::large_enum_variant)]
 #[serde(tag = "type")]
 #[validate(custom = validate_backup_configuration)]
@@ -5252,14 +5370,17 @@ pub enum HeatSourceWetDetails {
         buffer_tank: Option<Box<HeatPumpBufferTank>>,
 
         #[serde(rename = "EnergySupply")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         energy_supply: ArcStr,
 
         /// References a key in $.EnergySupply for heat network energy supply
         #[serde(rename = "EnergySupply_heat_network")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
         energy_supply_heat_network: Option<ArcStr>,
 
         /// References a key in $.MechanicalVentilation
         #[serde(rename = "MechanicalVentilation")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
         mechanical_ventilation: Option<ArcStr>,
 
         /// Type of backup control for the heat pump system
@@ -5364,10 +5485,12 @@ pub enum HeatSourceWetDetails {
     },
     Boiler {
         #[serde(rename = "EnergySupply")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         energy_supply: ArcStr,
 
         /// References a key in $.EnergySupply for auxiliary electrical power
         #[serde(rename = "EnergySupply_aux")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         energy_supply_aux: ArcStr,
 
         #[validate(exclusive_minimum = 0.)]
@@ -5433,6 +5556,7 @@ pub enum HeatSourceWetDetails {
     #[serde(rename = "HIU")]
     Hiu {
         #[serde(rename = "EnergySupply")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         energy_supply: ArcStr,
 
         /// Maximum power output of the HIU (unit: kW)
@@ -5459,6 +5583,7 @@ pub enum HeatSourceWetDetails {
     DirectElectricBoiler {
         /// References a key (e.g., 'mains elec') in $.EnergySupply
         #[serde(rename = "EnergySupply")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         energy_supply: ArcStr,
 
         /// Electrical power consumption of circulation pump (unit: kW)
@@ -5492,6 +5617,7 @@ fn validate_boxed_in_option<T: Validate>(
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub struct BoilerPilotLight {
     /// Power consumption of the pilot light (unit: kW)
     #[validate(minimum = 0.)]
@@ -5504,6 +5630,7 @@ pub struct BoilerPilotLight {
 }
 
 #[derive(Copy, Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "kebab-case")]
 pub enum BoilerType {
     #[default]
@@ -5532,7 +5659,7 @@ impl From<&HeatPumpBoiler> for HeatSourceWetDetails {
 }
 
 #[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum HeatPumpSourceType {
     Ground,
     OutsideAir,
@@ -5545,7 +5672,7 @@ pub enum HeatPumpSourceType {
 }
 
 #[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum HeatPumpSinkType {
     Water,
     Air,
@@ -5553,7 +5680,7 @@ pub enum HeatPumpSinkType {
 }
 
 #[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum HeatPumpBackupControlType {
     None,
     TopUp,
@@ -5561,7 +5688,7 @@ pub enum HeatPumpBackupControlType {
 }
 
 #[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct HeatPumpBufferTank {
     /// Standing heat loss (unit: kWh/day)
@@ -5583,7 +5710,7 @@ pub struct HeatPumpBufferTank {
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Validate, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct HeatPumpTestDatum {
     /// Air flow rate through the heat pump for the test condition (unit: m³/h)
@@ -5624,7 +5751,7 @@ pub struct HeatPumpTestDatum {
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct HeatPumpBoiler {
     /// The boiler type, either condensing or non-condensing
@@ -5635,10 +5762,12 @@ pub struct HeatPumpBoiler {
     pub(crate) pilot_light: Option<BoilerPilotLight>,
 
     #[serde(rename = "EnergySupply")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
     pub(crate) energy_supply: ArcStr,
 
     /// References a key in $.EnergySupply for auxiliary electrical power
     #[serde(rename = "EnergySupply_aux")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
     pub(crate) energy_supply_aux: ArcStr,
 
     /// Rated power output of the boiler (unit: kW)
@@ -5684,7 +5813,7 @@ pub struct HeatPumpBoiler {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BoilerCostScheduleHybrid {
     /// Cost data for the fuel used by the hybrid system's boiler (can be any units, typically p/kWh,
@@ -5706,7 +5835,7 @@ pub(crate) struct BoilerCostScheduleHybrid {
 }
 
 #[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum HeatSourceLocation {
     #[serde(rename = "internal")]
     Internal,
@@ -5716,6 +5845,7 @@ pub enum HeatSourceLocation {
 
 /// Unit for interpreting control schedule setpoints on a heat battery.
 #[derive(Clone, Copy, Debug, PartialEq, Validate, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum ScheduleUnit {
     #[default]
     #[serde(rename = "soc")]
@@ -5725,6 +5855,7 @@ pub enum ScheduleUnit {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Validate)]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(tag = "type")]
 pub enum HeatBatteryPcmChargingSource {
     /// Electric charging source for a PCM heat battery.
@@ -5740,6 +5871,7 @@ pub enum HeatBatteryPcmChargingSource {
         /// The lower setpoint triggers charging start, the upper setpoint triggers
         /// stop. Setpoint units are determined by the schedule_unit field.
         #[serde(rename = "Control")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         control: ArcStr,
 
         /// Unit for the control schedule setpoints.
@@ -5757,6 +5889,7 @@ pub enum HeatBatteryPcmChargingSource {
     Hydronic {
         /// Reference to a HeatSourceWet object (e.g. heat pump) in $.HeatSourceWet
         /// that provides heat for charging
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         name: ArcStr,
 
         /// Maximum flow temperature the heat source should provide when charging (°C).
@@ -5769,6 +5902,7 @@ pub enum HeatBatteryPcmChargingSource {
         /// The lower setpoint triggers charging start, the upper setpoint triggers
         /// stop. Setpoint units are determined by the schedule_unit field.
         #[serde(rename = "Control")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         control: ArcStr,
 
         /// Flow rate through the heat battery heat exchanger during hydronic
@@ -5813,6 +5947,7 @@ pub enum HeatBatteryPcmChargingSource {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Validate)]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(untagged)]
 #[skip_serializing_none]
 pub enum PcmBatteryChargingConfiguration {
@@ -5821,6 +5956,7 @@ pub enum PcmBatteryChargingConfiguration {
         /// Reference to a ControlCharge target in $.Control for temperature-based charge control.
         /// Required when HeatSource is absent.
         #[serde(rename = "ControlCharge")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         control_charge: ArcStr,
 
         /// Rated charging power (unit: kW). Required when HeatSource is absent.
@@ -5841,6 +5977,7 @@ pub enum PcmBatteryChargingConfiguration {
         /// Mutually exclusive with ControlCharge/rated_charge_power.
         #[serde(rename = "HeatSource")]
         #[validate(custom = validate_map)]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
         heat_source: IndexMap<ArcStr, HeatBatteryPcmChargingSource>,
 
         /// Minimum useful temperature (°C) used as the SOC=0 reference.
@@ -5870,7 +6007,7 @@ impl PcmBatteryChargingConfiguration {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(tag = "battery_type")]
 pub enum HeatBattery {
     /// PCM (Phase Change Material) Heat Battery.
@@ -5893,6 +6030,7 @@ pub enum HeatBattery {
         inlet_diameter_mm: f64,
 
         #[serde(rename = "EnergySupply")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         energy_supply: ArcStr,
 
         /// Electrical power consumption of circulation pump (unit: kW)
@@ -5961,9 +6099,11 @@ pub enum HeatBattery {
     #[serde(rename = "dry_core")]
     DryCore {
         #[serde(rename = "ControlCharge")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         control_charge: ArcStr,
 
         #[serde(rename = "EnergySupply")]
+        #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
         energy_supply: ArcStr,
 
         electricity_circ_pump: f64,
@@ -6052,16 +6192,17 @@ pub type WasteWaterHeatRecovery = IndexMap<ArcStr, WasteWaterHeatRecoveryDetails
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 #[validate(custom = validate_at_least_one_efficiency_set)]
 #[validate(custom = validate_flow_rates_and_efficiencies_length)]
 pub struct WasteWaterHeatRecoveryDetails {
     #[serde(rename = "type")]
-    #[cfg_attr(feature = "arbitrary", arbitrary(value = MustBe!("WWHRS_Instantaneous")))]
+    #[cfg_attr(feature = "fuzzing", arbitrary(value = MustBe!("WWHRS_Instantaneous")))]
     _type: MustBe!("WWHRS_Instantaneous"),
 
     #[serde(rename = "ColdWaterSource")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
     pub cold_water_source: ArcStr,
 
     /// Test flow rates in litres per minute (e.g., [5., 7., 9., 11., 13.])
@@ -6199,7 +6340,7 @@ fn custom_validation_error<T: Into<String>>(
 pub(crate) type OnSiteGeneration = IndexMap<ArcStr, PhotovoltaicInputs>;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(untagged)]
 pub(crate) enum PhotovoltaicInputs {
     DeprecatedStyle(#[validate] PhotovoltaicSystem),
@@ -6207,7 +6348,7 @@ pub(crate) enum PhotovoltaicInputs {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub(crate) struct PhotovoltaicPanel {
     /// Peak power; represents the electrical power of a photovoltaic system
     /// with a given area for a solar irradiance of 1 kW/m² on this surface (at 25 degrees)
@@ -6241,13 +6382,14 @@ pub(crate) struct PhotovoltaicPanel {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub(crate) struct PhotovoltaicSystemWithPanels {
     #[serde(rename = "type")]
-    #[cfg_attr(feature = "arbitrary", arbitrary(value = MustBe!("PhotovoltaicSystem")))]
+    #[cfg_attr(feature = "fuzzing", arbitrary(value = MustBe!("PhotovoltaicSystem")))]
     _type: MustBe!("PhotovoltaicSystem"),
 
     #[serde(rename = "EnergySupply")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
     pub(crate) energy_supply: ArcStr,
 
     /// Whether the inverter is considered inside the building
@@ -6268,11 +6410,11 @@ pub(crate) struct PhotovoltaicSystemWithPanels {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct PhotovoltaicSystem {
     #[serde(rename = "type")]
-    #[cfg_attr(feature = "arbitrary", arbitrary(value = MustBe!("PhotovoltaicSystem")))]
+    #[cfg_attr(feature = "fuzzing", arbitrary(value = MustBe!("PhotovoltaicSystem")))]
     _type: MustBe!("PhotovoltaicSystem"),
 
     /// Peak power; represents the electrical power of a photovoltaic system with a given area for a solar irradiance of 1 kW/m² on this surface (at 25 degrees) (unit: kW)
@@ -6302,6 +6444,7 @@ pub struct PhotovoltaicSystem {
     pub(crate) width: f64,
 
     #[serde(rename = "EnergySupply")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
     pub(crate) energy_supply: ArcStr,
 
     pub(crate) shading: Vec<WindowShading>,
@@ -6321,7 +6464,7 @@ pub struct PhotovoltaicSystem {
 }
 
 #[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum PhotovoltaicVentilationStrategy {
     #[serde(rename = "unventilated")]
     Unventilated,
@@ -6337,7 +6480,7 @@ pub enum PhotovoltaicVentilationStrategy {
 }
 
 #[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum InverterType {
     OptimisedInverter,
@@ -6345,7 +6488,7 @@ pub(crate) enum InverterType {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct WindowOpeningForCooling {
     pub equivalent_area: f64,
@@ -6353,7 +6496,7 @@ pub struct WindowOpeningForCooling {
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[cfg_attr(test, derive(PartialEq))]
 #[serde(deny_unknown_fields)]
 pub struct General {
@@ -6365,7 +6508,7 @@ pub struct General {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum BuildType {
     #[serde(rename = "house")]
     House,
@@ -6376,9 +6519,10 @@ pub enum BuildType {
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub struct InfiltrationVentilation {
     #[serde(rename = "Control_WindowAdjust")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
     pub(crate) control_window_adjust: Option<ArcStr>,
 
     /// List of the required inputs for Leaks
@@ -6388,11 +6532,13 @@ pub struct InfiltrationVentilation {
     /// Provides details about available mechanical ventilation systems
     #[serde(rename = "MechanicalVentilation", default)]
     #[validate(custom = validate_map)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
     pub(crate) mechanical_ventilation: IndexMap<ArcStr, MechanicalVentilation>,
 
     /// Provides details about available non-mechanical ventilation systems
     #[serde(rename = "Vents")]
     #[validate(custom = validate_map)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
     pub(crate) vents: IndexMap<ArcStr, Vent>,
 
     /// Maximum ACH (Air Changes per Hour) limit
@@ -6432,7 +6578,7 @@ impl InfiltrationVentilation {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum VentilationShieldClass {
     Open,
     Normal,
@@ -6440,7 +6586,7 @@ pub enum VentilationShieldClass {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum TerrainClass {
     OpenWater,
     OpenField,
@@ -6449,7 +6595,7 @@ pub enum TerrainClass {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct Vent {
     /// Mid height of air flow path relative to ventilation zone (unit: m)
@@ -6474,7 +6620,7 @@ pub struct Vent {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct VentilationLeaks {
     /// Height of ventilation zone (unit: m)
@@ -6496,7 +6642,7 @@ pub(crate) struct VentilationLeaks {
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub struct MechanicalVentilation {
     /// Supply air flow rate control
     #[serde(rename = "sup_air_flw_ctrl", default)]
@@ -6516,6 +6662,7 @@ pub struct MechanicalVentilation {
     pub(crate) mvhr_location: Option<MVHRLocation>,
 
     #[serde(rename = "Control")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
     pub(crate) control: Option<ArcStr>,
 
     /// Specific fan power, inclusive of any in use factors (unit: W/l/s)
@@ -6529,6 +6676,7 @@ pub struct MechanicalVentilation {
     pub(crate) sfp_in_use_factor: f64,
 
     #[serde(rename = "EnergySupply")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::placeholder_reference))]
     pub(crate) energy_supply: ArcStr,
 
     /// (unit: m³/hour)
@@ -6551,7 +6699,7 @@ const fn default_sfp_in_use_factor() -> f64 {
 /// Enum to encapsulate the data provided with the different types of vent.
 // NB. This type replaces the upstream MechVentType, which is reflected in the variants here.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(tag = "vent_type")]
 pub enum MechVentData {
     #[serde(rename = "MVHR")]
@@ -6693,7 +6841,7 @@ impl MechVentData {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub struct MechanicalVentilationPosition {
     #[validate]
     pub(crate) orientation360: Orientation360,
@@ -6709,7 +6857,7 @@ pub struct MechanicalVentilationPosition {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[validate(custom = validate_measured_combination)]
 pub struct MechanicalVentilationLeakageWhenStopped {
     /// Type of back-draught protection fitted, observed at the fan: a damper on the fan body,
@@ -6739,7 +6887,7 @@ fn validate_measured_combination(
 }
 
 #[derive(Clone, Copy, Debug, Deserialize_enum_str, Eq, Hash, PartialEq, Serialize_enum_str)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum BackDraughtProtection {
     #[serde(rename = "internal damper")]
     InternalDamper,
@@ -6750,7 +6898,7 @@ pub enum BackDraughtProtection {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize_enum_str, Eq, Hash, PartialEq, Serialize_enum_str)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum ExtractFanDiameter {
     #[serde(rename = "100 mm")]
     Diameter100mm,
@@ -6759,7 +6907,7 @@ pub enum ExtractFanDiameter {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub(crate) enum SupplyAirFlowRateControlType {
     #[serde(rename = "ODA")]
     #[default]
@@ -6770,7 +6918,7 @@ pub(crate) enum SupplyAirFlowRateControlType {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub(crate) enum SupplyAirTemperatureControlType {
     // commented out from Python
     // #[serde(rename = "CONST")]
@@ -6785,7 +6933,7 @@ pub(crate) enum SupplyAirTemperatureControlType {
 
 #[skip_serializing_none]
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct MechanicalVentilationDuctwork {
     /// Whether the cross-section of duct is circular or rectangular (square)
@@ -6820,7 +6968,7 @@ pub struct MechanicalVentilationDuctwork {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "snake_case")]
 pub enum DuctShape {
     Circular,
@@ -6828,7 +6976,7 @@ pub enum DuctShape {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "snake_case")]
 pub enum DuctType {
     Intake,
@@ -6838,7 +6986,7 @@ pub enum DuctType {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct AirTerminalDevice {
     /// Equivalent area of the air terminal device (unit: cm2)
@@ -6851,7 +6999,7 @@ pub struct AirTerminalDevice {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct CombustionAppliance {
     pub(crate) supply_situation: CombustionAirSupplySituation,
@@ -6861,7 +7009,7 @@ pub struct CombustionAppliance {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum CombustionAirSupplySituation {
     #[serde(rename = "room_air")]
     RoomAir,
@@ -6871,7 +7019,7 @@ pub enum CombustionAirSupplySituation {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum FlueGasExhaustSituation {
     #[serde(rename = "into_room")]
     IntoRoom,
@@ -6884,7 +7032,7 @@ pub enum FlueGasExhaustSituation {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "snake_case")]
 pub enum CombustionFuelType {
     Wood,
@@ -6894,7 +7042,7 @@ pub enum CombustionFuelType {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "snake_case")]
 pub enum CombustionApplianceType {
     OpenFireplace,
@@ -6906,7 +7054,7 @@ pub enum CombustionApplianceType {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize_enum_str, Eq, Hash, PartialEq, Serialize_enum_str)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub(crate) enum ApplianceKey {
     Fridge,
 
@@ -6945,7 +7093,7 @@ impl From<&ApplianceKey> for ArcStr {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[cfg_attr(test, derive(PartialEq))]
 #[serde(untagged)]
 pub enum ApplianceEntry {
@@ -6955,7 +7103,7 @@ pub enum ApplianceEntry {
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[cfg_attr(test, derive(PartialEq))]
 #[serde(deny_unknown_fields)]
 pub struct Appliance {
@@ -6981,7 +7129,7 @@ pub struct Appliance {
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[cfg_attr(test, derive(PartialEq))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ApplianceLoadShifting {
@@ -6990,6 +7138,7 @@ pub(crate) struct ApplianceLoadShifting {
     /// SmartApplianceControl is not a setpoint/on-off control, so $.Control keys are
     /// not valid here.
     #[serde(rename = "Control")]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::optional_placeholder_reference))]
     pub(crate) control: Option<ArcStr>,
 
     pub(crate) priority: Option<isize>,
@@ -7022,7 +7171,7 @@ pub(crate) struct ApplianceLoadShifting {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum ApplianceReference {
     Default,
 
@@ -7031,7 +7180,7 @@ pub enum ApplianceReference {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct TariffDataInput {
     /// First day of the time series, day of the year, 0 to 365.
@@ -7044,6 +7193,7 @@ pub(crate) struct TariffDataInput {
     #[validate(maximum = 24.)]
     pub(crate) time_series_step: f64,
 
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::arbitrary_arcstr_keyed_indexmap))]
     pub(crate) prices: IndexMap<ArcStr, NumericSchedule>,
 }
 
@@ -7092,6 +7242,117 @@ impl InputForCalcHtcHlp for Input {
 
     fn temp_internal_air_static_calcs(&self) -> f64 {
         self.temp_internal_air_static_calcs
+    }
+}
+
+// code to set up a MaybeArbitrary trait that will be constrained by Arbitrary if that exists (because the fuzzing feature is enabled)
+
+#[cfg(feature = "fuzzing")]
+pub(crate) trait MaybeArbitrary: for<'a> Arbitrary<'a> {}
+
+#[cfg(feature = "fuzzing")]
+impl<T> MaybeArbitrary for T where T: for<'a> Arbitrary<'a> {}
+
+#[cfg(not(feature = "fuzzing"))]
+pub(crate) trait MaybeArbitrary {}
+
+#[cfg(not(feature = "fuzzing"))]
+impl<T> MaybeArbitrary for T {}
+
+/// module for defining custom logic for implementing arbitrary::Arbitrary for input types, in order to facilitate fuzzing
+#[cfg(feature = "fuzzing")]
+mod arb {
+    use super::*;
+    use arbitrary::{Result, Unstructured};
+    use smallvec::SmallVec;
+
+    pub(crate) fn arbitrary_arcstr(u: &mut Unstructured<'_>) -> Result<ArcStr> {
+        let s: &str = u.arbitrary()?;
+        Ok(ArcStr::from(s))
+    }
+
+    pub(crate) fn placeholder_reference(_u: &mut Unstructured<'_>) -> Result<ArcStr> {
+        Ok(arcstr::literal!("placeholder"))
+    }
+
+    pub(crate) fn optional_placeholder_reference(
+        _u: &mut Unstructured<'_>,
+    ) -> Result<Option<ArcStr>> {
+        Ok(Some(arcstr::literal!("placeholder")))
+    }
+
+    pub(crate) fn vec_of_placeholder_references(_u: &mut Unstructured<'_>) -> Result<Vec<ArcStr>> {
+        Ok(vec![arcstr::literal!("placeholder")])
+    }
+
+    pub(crate) fn optional_vec_of_placeholder_references(
+        _u: &mut Unstructured<'_>,
+    ) -> Result<Option<Vec<ArcStr>>> {
+        Ok(Some(vec![arcstr::literal!("placeholder")]))
+    }
+
+    pub(crate) fn current_hem_version(_u: &mut Unstructured<'_>) -> Result<ArcStr> {
+        Ok(arcstr::literal!(HEM_VERSION))
+    }
+
+    /// Generator of any indexmap of shape IndexMap<ArcStr, T> where the keys do not reference other input items
+    pub(crate) fn arbitrary_arcstr_keyed_indexmap<T>(
+        u: &mut Unstructured<'_>,
+    ) -> Result<IndexMap<ArcStr, T>>
+    where
+        T: for<'a> Arbitrary<'a>,
+    {
+        let zone_count = u.int_in_range(0..=2)?;
+        (0..zone_count)
+            .map(|_| Ok((arbitrary_arcstr(u)?, u.arbitrary()?)))
+            .collect()
+    }
+
+    impl<'a> Arbitrary<'a> for Input {
+        fn arbitrary(u: &mut Unstructured<'a>) -> Result<Self> {
+            let energy_supply = arbitrary_arcstr_keyed_indexmap(u)?;
+            let control = arbitrary_arcstr_keyed_indexmap(u)?;
+            let zone = arbitrary_arcstr_keyed_indexmap(u)?;
+
+            let _ctx = GenContext {
+                controls: control.keys().cloned().collect(),
+                energy_supplies: energy_supply.keys().cloned().collect(),
+                zones: zone.keys().cloned().collect(),
+            };
+
+            Ok(Self {
+                metadata: u.arbitrary()?,
+                appliance_gains: arbitrary_arcstr_keyed_indexmap(u)?,
+                cold_water_source: arbitrary_arcstr_keyed_indexmap(u)?,
+                control,
+                energy_supply,
+                water_heating_events: u.arbitrary()?,
+                external_conditions: u.arbitrary()?,
+                heat_source_wet: arbitrary_arcstr_keyed_indexmap(u)?,
+                hot_water_demand: u.arbitrary()?,
+                hot_water_source: arbitrary_arcstr_keyed_indexmap(u)?,
+                infiltration_ventilation: u.arbitrary()?,
+                internal_gains: arbitrary_arcstr_keyed_indexmap(u)?,
+                on_site_generation: arbitrary_arcstr_keyed_indexmap(u)?,
+                pre_heated_water_source: arbitrary_arcstr_keyed_indexmap(u)?,
+                simulation_time: u.arbitrary()?,
+                smart_appliance_controls: arbitrary_arcstr_keyed_indexmap(u)?,
+                space_cool_system: arbitrary_arcstr_keyed_indexmap(u)?,
+                space_heat_system: arbitrary_arcstr_keyed_indexmap(u)?,
+                tariff_data: u.arbitrary()?,
+                temp_internal_air_static_calcs: u.arbitrary()?,
+                waste_water_heat_recovery: arbitrary_arcstr_keyed_indexmap(u)?,
+                zone,
+                zone_processing_order: None,
+            })
+        }
+    }
+
+    /// A struct containing common information for the current generation of input - usually keys from e.g. energy supplies and controls
+    struct GenContext {
+        controls: SmallVec<[ArcStr; 2]>,
+        energy_supplies: SmallVec<[ArcStr; 2]>,
+        zones: SmallVec<[ArcStr; 2]>,
     }
 }
 

@@ -9,7 +9,7 @@ use std::io::{BufReader, Cursor, Write};
 fuzz_target!(|data: &[u8]| {
     let _run = run_project_from_input_file(
         BufReader::new(Cursor::new(data)).into(),
-        &SinkOutput::default(),
+        &SinkOutputWriter::default(),
         None,
         None,
         None,
@@ -19,10 +19,10 @@ fuzz_target!(|data: &[u8]| {
 });
 
 /// An output that goes to nowhere/ a "sink"/ /dev/null.
-#[derive(Debug, Default)]
-pub struct SinkOutput;
+#[derive(Clone, Debug, Default)]
+pub struct SinkOutputWriter;
 
-impl OutputWriter for SinkOutput {
+impl OutputWriter for SinkOutputWriter {
     fn writer_for_location_key(
         &self,
         _location_key: &str,

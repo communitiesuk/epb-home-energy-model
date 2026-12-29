@@ -1,5 +1,7 @@
 use crate::core::units::HOURS_PER_DAY;
 use anyhow::bail;
+#[cfg(feature = "fuzzing")]
+use arbitrary::Arbitrary;
 use serde::{Deserialize, Serialize};
 use serde_valid::Validate;
 
@@ -13,7 +15,7 @@ const MONTH_START_END_HOURS: [u32; 13] = [
 ];
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub struct SimulationTime {
     /// The start time of the simulation, in hours from the start of the year
     #[serde(rename = "start")]

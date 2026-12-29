@@ -14,7 +14,7 @@ anyhow = "1.0.89"
 
 [dependencies.home-energy-model]
 path = ".."
-features = ["arbitrary"]
+features = ["fuzzing"]
 
 [[bin]]
 name = "build_corpus_from_input"

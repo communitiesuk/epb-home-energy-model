@@ -1,6 +1,8 @@
 use crate::compare_floats::min_of_2;
 use crate::summing::precise_sum;
 use accurate::{sum::Sum2, traits::*};
+#[cfg(feature = "fuzzing")]
+use arbitrary::Arbitrary;
 use serde::{Deserialize, Serialize};
 use serde_valid::Validate;
 use std::fmt::Display;
@@ -115,7 +117,7 @@ impl BelowAbsoluteZeroError {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, PartialOrd, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(transparent)]
 #[repr(transparent)]
 pub struct Orientation360(

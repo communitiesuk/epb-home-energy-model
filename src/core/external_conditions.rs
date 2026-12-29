@@ -9,6 +9,8 @@ use anyhow::{anyhow, bail};
 use approx::relative_eq;
 #[cfg(test)]
 use approx::{AbsDiffEq, RelativeEq};
+#[cfg(feature = "fuzzing")]
+use arbitrary::Arbitrary;
 use itertools::Itertools;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -20,7 +22,7 @@ use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub enum DaylightSavingsConfig {
     #[serde(rename = "applicable and taken into account")]
     ApplicableAndTakenIntoAccount,
@@ -31,7 +33,7 @@ pub enum DaylightSavingsConfig {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub struct ShadingSegment {
     /// Starting angle of the shading segment
@@ -47,7 +49,7 @@ pub struct ShadingSegment {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ShadingObject {
     #[serde(rename = "type")]
@@ -64,7 +66,7 @@ pub(crate) struct ShadingObject {
 }
 
 #[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(deny_unknown_fields, rename_all = "lowercase", tag = "type")]
 pub enum WindowShading {
     Obstacle(#[validate] WindowShadingObstacle),
@@ -111,6 +113,7 @@ impl From<WindowShadingNoReveal> for WindowShading {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub struct WindowShadingObstacle {
     /// Height of the top of the obstacle, measured from the same ground level that the
     /// base_height of the shaded element is measured from. (unit: m)
@@ -127,6 +130,7 @@ pub struct WindowShadingObstacle {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, Validate)]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub struct WindowShadingObject {
     /// (unit: m)
     #[validate(exclusive_minimum = 0.)]
@@ -138,7 +142,7 @@ pub struct WindowShadingObject {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ShadingObjectType {
     Obstacle,
