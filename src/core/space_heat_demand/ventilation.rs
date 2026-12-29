@@ -4486,13 +4486,10 @@ mod tests {
         let control1 =
             SetpointTime(SetpointTimeControl::new(vec![], 0, 1., None, None, 1., None).into());
         let control2 = OnOffTime(OnOffTimeControl::new(vec![], 0, 1.).into());
-        let controls: Controls = Controls::new(
-            vec![],
-            IndexMap::from([
-                ("min_temp".into(), control1),
-                ("_window_opening_closedsleeping".into(), control2),
-            ]),
-        );
+        let controls: Controls = Controls::new(IndexMap::from([
+            ("min_temp".into(), control1),
+            ("_window_opening_closedsleeping".into(), control2),
+        ]));
         let infiltration_ventilation = InfiltrationVentilation::create(
             &infiltration_ventilation_input,
             &zone_input,

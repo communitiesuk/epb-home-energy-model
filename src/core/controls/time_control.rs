@@ -5,8 +5,8 @@ use crate::core::simulation_time::{SimulationTimeIterator, Timestep, HOURS_IN_DA
 use crate::core::units::{HOURS_PER_DAY, WATTS_PER_KILOWATT};
 use crate::input::{
     ControlCombination, ControlCombinationOperation, ControlCombinations, ControlLogicType,
-    ExternalSensor, ExternalSensorCorrelation, HeatSourceControlType, SetpointBoundsInput,
-    SetpointChangeDirection, SmartApplianceBattery, MAIN_REFERENCE,
+    ExternalSensor, ExternalSensorCorrelation, SetpointBoundsInput, SetpointChangeDirection,
+    SmartApplianceBattery, MAIN_REFERENCE,
 };
 use accurate::{sum::Sum2, traits::*};
 use anyhow::{anyhow, bail};
@@ -276,32 +276,6 @@ impl From<SetpointOrCombinationControl> for ControlSetPoint {
 impl From<CombinationTimeControl> for ControlSetPoint {
     fn from(control: CombinationTimeControl) -> Self {
         ControlSetPoint::CombinationTime(Arc::new(control))
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum HeatSourceControl {
-    HotWaterTimer(Control),
-    WindowOpening(Control),
-}
-
-impl HeatSourceControl {
-    pub(crate) fn has_type(&self, control_type: HeatSourceControlType) -> bool {
-        match control_type {
-            HeatSourceControlType::HotWaterTimer => {
-                matches!(self, HeatSourceControl::HotWaterTimer(_))
-            }
-            HeatSourceControlType::WindowOpening => {
-                matches!(self, HeatSourceControl::WindowOpening(_))
-            }
-        }
-    }
-
-    pub(crate) fn get(&self) -> Control {
-        match self {
-            HeatSourceControl::HotWaterTimer(control) => control.clone(),
-            HeatSourceControl::WindowOpening(control) => control.clone(),
-        }
     }
 }
 

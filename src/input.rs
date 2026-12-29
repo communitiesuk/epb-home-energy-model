@@ -1710,43 +1710,14 @@ fn validate_running_water_temperatures(
     }
 }
 
-pub(crate) type ExtraControls = IndexMap<ArcStr, ControlDetails>;
-
-/// Control schedule configuration for heating and energy systems.
-#[skip_serializing_none]
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
-#[cfg_attr(test, derive(Default))]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-pub struct Control {
-    #[serde(rename = "hw timer")]
-    #[validate]
-    pub(crate) hot_water_timer: Option<ControlDetails>,
-
-    #[serde(rename = "window opening")]
-    #[validate]
-    pub(crate) window_opening: Option<ControlDetails>,
-
-    #[serde(flatten)]
-    #[validate(custom = validate_map)]
-    pub(crate) extra: ExtraControls,
-}
-
-impl Control {
-    pub(crate) fn get(&self, key: &str) -> Option<&ControlDetails> {
-        match key {
-            "hw timer" => self.hot_water_timer.as_ref(),
-            "window opening" => self.window_opening.as_ref(),
-            reference => self.extra.get(reference),
-        }
-    }
-}
+pub(crate) type Control = IndexMap<ArcStr, ControlDetails>;
 
 #[skip_serializing_none]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(tag = "type")]
 #[validate(custom = validate_logic_type_for_charge_target)]
-pub(crate) enum ControlDetails {
+pub enum ControlDetails {
     #[serde(rename = "OnOffTimeControl")]
     OnOffTimer {
         allow_null: Option<bool>,
@@ -1874,7 +1845,7 @@ pub(crate) enum ControlDetails {
 #[derive(Clone, Copy, Debug, Deserialize_enum_str, PartialEq, Serialize_enum_str)]
 #[cfg_attr(test, derive(Eq, Hash))]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum SetpointChangeDirection {
+pub enum SetpointChangeDirection {
     Rising,
     Falling,
 }
@@ -1906,7 +1877,7 @@ fn validate_logic_type_for_charge_target(
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(untagged)]
 #[validate(custom = validate_setpoint_bounds)]
-pub(crate) enum SetpointBoundsInput {
+pub enum SetpointBoundsInput {
     MinAndMax {
         /// Minimum setpoint allowed
         setpoint_min: f64,
@@ -1945,7 +1916,7 @@ fn validate_setpoint_bounds(
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(untagged)]
-pub(crate) enum ChargeLevel {
+pub enum ChargeLevel {
     Single(f64),
     List(Vec<f64>),
     Schedule(NumericSchedule),
@@ -1954,7 +1925,7 @@ pub(crate) enum ChargeLevel {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ExternalSensor {
+pub struct ExternalSensor {
     #[validate]
     pub(crate) correlation: Vec<ExternalSensorCorrelation>,
 }
@@ -1975,7 +1946,7 @@ pub(crate) struct ExternalSensorCorrelation {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-pub(crate) struct ControlCombinations {
+pub struct ControlCombinations {
     pub(crate) main: ControlCombination,
 
     #[serde(flatten)]
@@ -2007,7 +1978,7 @@ impl Index<&str> for ControlCombinations {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Validate)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ControlCombination {
+pub struct ControlCombination {
     pub(crate) operation: ControlCombinationOperation,
 
     #[validate(custom = validate_length_minimum_one)]
@@ -2049,7 +2020,7 @@ pub(crate) enum ControlCombinationOperation {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(untagged)]
-pub(crate) enum NumericScheduleOrControlReference {
+pub enum NumericScheduleOrControlReference {
     Schedule(NumericSchedule),
     ControlReference(ArcStr),
 }
@@ -2057,7 +2028,7 @@ pub(crate) enum NumericScheduleOrControlReference {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ChargeTargetScheduleOrControlReference {
+pub enum ChargeTargetScheduleOrControlReference {
     // the ordering here is significant in case JSON containing fields from both variants is passed
     /// The name of the control specifying when the charge control is active
     ChargeTimeControl(ArcStr),
@@ -2158,7 +2129,7 @@ impl ControlDetails {
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ControlLogicType {
+pub enum ControlLogicType {
     #[default]
     Manual,
     Automatic,
@@ -2812,16 +2783,6 @@ fn validate_thermostat_positions_absent(
     }
 
     Ok(())
-}
-
-#[derive(Clone, Copy, Debug, Deserialize_enum_str, PartialEq, Serialize_enum_str)]
-#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-pub(crate) enum HeatSourceControlType {
-    #[serde(rename = "hw timer")]
-    HotWaterTimer,
-
-    #[serde(rename = "window opening")]
-    WindowOpening,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

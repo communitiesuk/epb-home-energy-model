@@ -1,9 +1,9 @@
 use crate::core::common::{WaterSupply, WaterTemperatures};
 use crate::core::controls::time_control::{
     ChargeControl, CombinationTimeControl, CompositeRangeTimeControl, Control, ControlSetPoint,
-    HeatSourceControl, OnOffControl, OnOffCostMinimisingTimeControl, OnOffTimeControl,
-    RangeTimeControl, ScheduleOrOnOffControl, ScheduleOrSetpointControl,
-    SetpointOrCombinationControl, SetpointTimeControl, SmartApplianceControl, TimeControl,
+    OnOffControl, OnOffCostMinimisingTimeControl, OnOffTimeControl, RangeTimeControl,
+    ScheduleOrOnOffControl, ScheduleOrSetpointControl, SetpointOrCombinationControl,
+    SetpointTimeControl, SmartApplianceControl, TimeControl,
 };
 use crate::core::cooling_systems::air_conditioning::AirConditioning;
 use crate::core::cooling_systems::space_cool_system_base::SpaceCoolSystem;
@@ -89,7 +89,7 @@ use crate::input::{
     ColdWaterSourceDetails, ColdWaterSourceInput, Control as ControlInput, ControlCombinations,
     ControlDetails, ControlLogicType, ControlReferences, EnergyDiverter, EnergySupplyDetails,
     EnergySupplyInput, FloorData, FlowData, FuelType, HeatBattery as HeatBatteryInput,
-    HeatBatteryPcmChargingSource, HeatPumpSourceType, HeatSourceControlType, HeatSourceWetDetails,
+    HeatBatteryPcmChargingSource, HeatPumpSourceType, HeatSourceWetDetails,
     HotWaterHeatSource as HeatSourceInput, HotWaterSourceDetails,
     InfiltrationVentilation as InfiltrationVentilationInput, Input, InputForCalcHtcHlp,
     InternalGains as InternalGainsInput, InternalGainsDetails, NumericScheduleOrControlReference,
@@ -186,50 +186,24 @@ fn control_from_input(
     simulation_time_iterator: &SimulationTimeIterator,
     obscure_error_reporter: &ObscureErrorReporter,
 ) -> Result<Controls, BuildError> {
-    let mut core: Vec<HeatSourceControl> = Default::default();
-    let mut extra: IndexMap<ArcStr, Control> = Default::default();
-
-    // this is very ugly(!) but is just a reflection of the lack of clarity in the schema
-    // and the way the variants-struct crate works;
-    // we should be able to improve it in time
-    if let Some(control) = &control_input.hot_water_timer.as_ref() {
-        let ctrl = single_control_from_details(
-            "hw timer",
-            control,
-            external_conditions.clone(),
-            simulation_time_iterator,
-            control_input,
-            obscure_error_reporter,
-        )?;
-
-        core.push(HeatSourceControl::HotWaterTimer(ctrl));
-    }
-    if let Some(control) = &control_input.window_opening.as_ref() {
-        let ctrl = single_control_from_details(
-            "window opening",
-            control,
-            external_conditions.clone(),
-            simulation_time_iterator,
-            control_input,
-            obscure_error_reporter,
-        )?;
-
-        core.push(HeatSourceControl::WindowOpening(ctrl));
-    }
-    for (name, control) in &control_input.extra {
-        let ctrl = single_control_from_details(
-            name,
-            control,
-            external_conditions.clone(),
-            simulation_time_iterator,
-            control_input,
-            obscure_error_reporter,
-        )?;
-
-        extra.insert(name.to_string().into(), ctrl);
-    }
-
-    Ok(Controls::new(core, extra))
+    Ok(Controls::new(
+        control_input
+            .iter()
+            .map(|(name, control)| -> Result<(ArcStr, Control), BuildError> {
+                Ok((
+                    name.clone(),
+                    single_control_from_details(
+                        name,
+                        control,
+                        external_conditions.clone(),
+                        simulation_time_iterator,
+                        control_input,
+                        obscure_error_reporter,
+                    )?,
+                ))
+            })
+            .collect::<Result<_, _>>()?,
+    ))
 }
 
 fn single_control_from_details(
@@ -4257,30 +4231,15 @@ fn convert_energy_to_wm2(
 }
 
 #[derive(Debug)]
-pub struct Controls {
-    core: Vec<HeatSourceControl>,
-    extra: IndexMap<ArcStr, Control>,
-}
+pub struct Controls(IndexMap<ArcStr, Control>);
 
 impl Controls {
-    pub(crate) fn new(core: Vec<HeatSourceControl>, extra: IndexMap<ArcStr, Control>) -> Self {
-        Self { core, extra }
-    }
-
-    pub(crate) fn get(&self, control_type: &HeatSourceControlType) -> Option<Control> {
-        self.core
-            .iter()
-            .find(|heat_source_control| heat_source_control.has_type(*control_type))
-            .map(|heat_source_control| heat_source_control.get())
+    pub(crate) fn new(controls: IndexMap<ArcStr, Control>) -> Self {
+        Self(controls)
     }
 
     pub(crate) fn get_with_string(&self, control_name: &str) -> Option<Control> {
-        match control_name {
-            // hard-code ways of resolving to core control types (for now)
-            "hw timer" => self.get(&HeatSourceControlType::HotWaterTimer),
-            "window opening" => self.get(&HeatSourceControlType::WindowOpening),
-            other => self.extra.get(other).cloned(),
-        }
+        self.0.get(control_name).cloned()
     }
 
     pub(crate) fn get_setpoint_or_combination_control(
@@ -7584,7 +7543,6 @@ fn total_volume_heated_by_system(
 
 fn required_vent_data_from_input(input: &ControlInput) -> anyhow::Result<Option<RequiredVentData>> {
     input
-        .extra
         .get("_required_vent") // NB. this is a special value denoting the dwelling's required ventilation rate (in air changes per hour), not as an ordinary control. Upstream Python anticipates making this much more explicit.
         .map(|ctrl| {
             anyhow::Ok(RequiredVentData {
@@ -8559,7 +8517,7 @@ mod tests {
         extend_for_full_run: Input,
     ) {
         let mut input = extend_for_full_run;
-        input.control.extra.insert(
+        input.control.insert(
             arcstr::literal!("gap"),
             serde_json::from_value(json!({
                 "type": "SetpointTimeControl",
@@ -8576,7 +8534,7 @@ mod tests {
             }))
             .unwrap(),
         );
-        input.control.extra.insert(
+        input.control.insert(
             arcstr::literal!("fixed"),
             serde_json::from_value(json!({
                 "type": "SetpointTimeControl",
@@ -8586,7 +8544,7 @@ mod tests {
             }))
             .unwrap(),
         );
-        input.control.extra.insert(
+        input.control.insert(
             arcstr::literal!("combined"),
             serde_json::from_value(json!({
                 "type": "CombinationTimeControl",
@@ -8816,14 +8774,14 @@ mod tests {
         let mut input = minimal_input();
 
         // Non-overlapping charging windows: heat pump first half, electric backup second.
-        input.control.extra.insert(
+        input.control.insert(
             arcstr::literal!("hp_charge_control"),
             range_time_control(
                 json!([{"value": 0.3, "repeat": 4}, {"value": null, "repeat": 4}]),
                 json!([{"value": 0.9, "repeat": 4}, {"value": null, "repeat": 4}]),
             ),
         );
-        input.control.extra.insert(
+        input.control.insert(
             arcstr::literal!("elec_charge_control"),
             range_time_control(
                 json!([{"value": null, "repeat": 4}, {"value": 0.2, "repeat": 4}]),
