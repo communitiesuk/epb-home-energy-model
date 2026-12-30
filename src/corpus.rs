@@ -996,6 +996,7 @@ pub struct Corpus {
 }
 
 impl Corpus {
+    #[cfg_attr(test, visibility::make(pub(crate)))]
     pub fn from_inputs(
         input: Arc<Input>,
         external_conditions: Option<&ExternalConditions>,
