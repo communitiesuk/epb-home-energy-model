@@ -996,7 +996,7 @@ pub struct Corpus {
 }
 
 impl Corpus {
-    pub(crate) fn from_inputs(
+    pub fn from_inputs(
         input: Arc<Input>,
         external_conditions: Option<&ExternalConditions>,
         tariff_file_path: Option<&str>,
