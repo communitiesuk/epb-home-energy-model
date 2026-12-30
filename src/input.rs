@@ -3,7 +3,6 @@ use crate::core::heating_systems::heat_pump::TestLetter;
 use crate::core::schedule::{BooleanSchedule, NumericSchedule};
 use crate::core::simulation_time::SimulationTime;
 use crate::core::units::{calculate_thermal_resistance_of_virtual_layer, Orientation360};
-use crate::input::arb::current_hem_version;
 use crate::read_weather_file::ExternalConditions as ExternalConditionsFromFile;
 use crate::HEM_VERSION;
 use anyhow::{anyhow, bail};
@@ -168,7 +167,7 @@ impl Input {
 #[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 pub(crate) struct InputMetadata {
     #[validate(custom = validate_hem_core_version)]
-    #[cfg_attr(feature = "fuzzing", arbitrary(with = current_hem_version))]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = arb::current_hem_version))]
     hem_core_version: ArcStr,
 }
 
