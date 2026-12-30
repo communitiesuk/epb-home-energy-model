@@ -1,4 +1,6 @@
 use crate::compare_floats::min_of_2;
+#[cfg(feature = "fuzzing")]
+use crate::input::arb;
 use crate::summing::precise_sum;
 use accurate::{sum::Sum2, traits::*};
 #[cfg(feature = "fuzzing")]
@@ -123,6 +125,7 @@ impl BelowAbsoluteZeroError {
 pub struct Orientation360(
     #[validate(minimum = 0.)]
     #[validate(maximum = 360.)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = |u| arb::gen_f64(u, 0.0..=360.)))]
     f64,
 );
 

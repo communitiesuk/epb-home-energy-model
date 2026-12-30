@@ -1002,11 +1002,13 @@ pub struct ExternalConditionsInput {
     /// Latitude of weather station, angle from south (unit: ˚)
     #[validate(minimum = -90.)]
     #[validate(maximum = 90.)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = |u| arb::some_gen_f64(u, -90.0..=90.0)))]
     pub(crate) latitude: Option<f64>,
 
     /// Longitude of weather station, easterly +ve westerly -ve (unit: ˚)
     #[validate(minimum = -180.)]
     #[validate(maximum = 180.)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = |u| arb::some_gen_f64(u, -180.0..=180.0)))]
     pub(crate) longitude: Option<f64>,
 
     /// Data splitting the ground plane into segments (8-36), each giving the type, height above
@@ -1705,6 +1707,7 @@ pub struct ColdWaterSourceDetails {
     /// First day of the time series, day of the year, 0 to 365
     #[validate(minimum = 0)]
     #[validate(maximum = 365)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = |u| arb::gen_int(u, 0..=365)))]
     pub start_day: u32,
 
     /// List of cold water temperatures, one entry per hour (unit: ˚C)
@@ -1714,6 +1717,7 @@ pub struct ColdWaterSourceDetails {
     /// Duration in hours (must be within 24-hour period)
     #[validate(minimum = 0.)]
     #[validate(maximum = 24.)]
+    #[cfg_attr(feature = "fuzzing", arbitrary(with = |u| arb::gen_f64(u, 0.0..=24.)))]
     pub time_series_step: f64,
 }
 
@@ -1742,10 +1746,18 @@ pub enum ControlDetails {
         /// First day of the time series, day of the year, 0 to 365
         #[validate(minimum = 0)]
         #[validate(maximum = 365)]
+        #[cfg_attr(
+            feature = "fuzzing",
+            arbitrary(with = |u| arb::gen_int(u, 0..=365))
+        )]
         start_day: u32,
 
         #[validate(minimum = 0.)]
         #[validate(maximum = 24.)]
+        #[cfg_attr(
+            feature = "fuzzing",
+            arbitrary(with = |u| arb::gen_f64(u, 0.0..=24.))
+        )]
         time_series_step: f64,
 
         /// List of boolean values where true means on, one entry per hour
@@ -1756,16 +1768,28 @@ pub enum ControlDetails {
         /// First day of the time series, day of the year, 0 to 365
         #[validate(minimum = 0)]
         #[validate(maximum = 365)]
+        #[cfg_attr(
+            feature = "fuzzing",
+            arbitrary(with = |u| arb::gen_int(u, 0..=365))
+        )]
         start_day: u32,
 
         /// Timestep of the time series data (unit: hours)
         #[validate(minimum = 0.)]
         #[validate(maximum = 24.)]
+        #[cfg_attr(
+            feature = "fuzzing",
+            arbitrary(with = |u| arb::gen_f64(u, 0.0..=24.))
+        )]
         time_series_step: f64,
 
         /// Number of 'on' hours to be set per day
         #[validate(exclusive_minimum = 0.)]
         #[validate(maximum = 24.)]
+        #[cfg_attr(
+            feature = "fuzzing",
+            arbitrary(with = |u| arb::gen_f64(u, 0.0..24.))
+        )]
         time_on_daily: f64,
 
         /// List of cost values (one entry per time_series_step)
@@ -1785,11 +1809,19 @@ pub enum ControlDetails {
         /// First day of the time series, day of the year, 0 to 365
         #[validate(minimum = 0)]
         #[validate(maximum = 365)]
+        #[cfg_attr(
+            feature = "fuzzing",
+            arbitrary(with = |u| arb::gen_int(u, 0..=365))
+        )]
         start_day: u32,
 
         /// Timestep of the time series data (unit: hours)
         #[validate(minimum = 0.)]
         #[validate(maximum = 24.)]
+        #[cfg_attr(
+            feature = "fuzzing",
+            arbitrary(with = |u| arb::gen_f64(u, 0.0..=24.))
+        )]
         time_series_step: f64,
 
         /// list of float values (one entry per hour)
@@ -1820,15 +1852,27 @@ pub enum ControlDetails {
         #[serde(default = "default_charge_calc_time")]
         #[validate(minimum = 0.)]
         #[validate(exclusive_maximum = 24.)]
+        #[cfg_attr(
+            feature = "fuzzing",
+            arbitrary(with = |u| arb::gen_f64(u, 0.0..24.))
+        )]
         charge_calc_time: f64,
 
         /// First day of the time series, day of the year, 0 to 365
         #[validate(minimum = 0)]
         #[validate(maximum = 365)]
+        #[cfg_attr(
+            feature = "fuzzing",
+            arbitrary(with = |u| arb::gen_int(u, 0..=365))
+        )]
         start_day: u32,
 
         #[validate(minimum = 0.)]
         #[validate(maximum = 24.)]
+        #[cfg_attr(
+            feature = "fuzzing",
+            arbitrary(with = |u| arb::gen_f64(u, 0.0..=24.))
+        )]
         time_series_step: f64,
 
         #[serde(flatten)]
@@ -1841,10 +1885,18 @@ pub enum ControlDetails {
         /// First day of the time series, day of the year, 0 to 365
         #[validate(minimum = 0)]
         #[validate(maximum = 365)]
+        #[cfg_attr(
+            feature = "fuzzing",
+            arbitrary(with = |u| arb::gen_int(u, 0..=365))
+        )]
         start_day: u32,
 
         #[validate(minimum = 0.)]
         #[validate(maximum = 24.)]
+        #[cfg_attr(
+            feature = "fuzzing",
+            arbitrary(with = |u| arb::gen_f64(u, 0.0..=24.))
+        )]
         time_series_step: f64,
 
         /// How long before heating period the system should switch on (unit: hours)
@@ -3478,6 +3530,7 @@ impl WaterDistribution {
     }
 }
 
+#[skip_serializing_none]
 #[derive(Clone, Debug, Default, Deserialize, Serialize, Validate)]
 #[cfg_attr(feature = "fuzzing", derive(Arbitrary))]
 #[cfg_attr(test, derive(PartialEq))]
@@ -7260,10 +7313,13 @@ impl<T> MaybeArbitrary for T {}
 
 /// module for defining custom logic for implementing arbitrary::Arbitrary for input types, in order to facilitate fuzzing
 #[cfg(feature = "fuzzing")]
-mod arb {
+pub(crate) mod arb {
     use super::*;
+    use arbitrary::unstructured::Int;
     use arbitrary::{Result, Unstructured};
+    use num_traits::Saturating;
     use smallvec::SmallVec;
+    use std::ops::{Bound, RangeBounds};
 
     pub(crate) fn arbitrary_arcstr(u: &mut Unstructured<'_>) -> Result<ArcStr> {
         let s: &str = u.arbitrary()?;
@@ -7307,16 +7363,86 @@ mod arb {
             .collect()
     }
 
+    pub fn gen_f64(u: &mut Unstructured<'_>, range: impl RangeBounds<f64>) -> Result<f64> {
+        let lo = match range.start_bound() {
+            Bound::Included(&v) => v,
+            Bound::Excluded(&v) => v.next_up(),
+            Bound::Unbounded => -1e12,
+        };
+
+        let hi = match range.end_bound() {
+            Bound::Included(&v) => v,
+            Bound::Excluded(&v) => v.next_down(),
+            Bound::Unbounded => 1e12,
+        };
+
+        debug_assert!(lo.is_finite() && hi.is_finite() && lo <= hi);
+
+        // 1 in 8 chance to hit exact endpoints
+        if u.ratio(1, 8)? {
+            return Ok(*u.choose(&[lo, hi])?);
+        }
+
+        let raw: u64 = u.int_in_range(0..=u64::MAX)?;
+        let ratio = (raw as f64) / (u64::MAX as f64);
+        Ok((lo + ratio * (hi - lo)).clamp(lo, hi))
+    }
+
+    pub fn some_gen_f64(
+        u: &mut Unstructured<'_>,
+        range: impl RangeBounds<f64>,
+    ) -> Result<Option<f64>> {
+        Ok(Some(gen_f64(u, range)?))
+    }
+
+    pub fn gen_int<T>(u: &mut Unstructured<'_>, range: impl RangeBounds<T> + Clone) -> Result<T>
+    where
+        T: Int + Copy + PartialOrd + From<u8> + Saturating,
+    {
+        let one = T::from(1);
+
+        let lo = match range.start_bound() {
+            Bound::Included(&v) => v,
+            Bound::Excluded(&v) => v.saturating_add(one),
+            Bound::Unbounded => T::ZERO,
+        };
+
+        let hi = match range.end_bound() {
+            Bound::Included(&v) => v,
+            Bound::Excluded(&v) => v.saturating_sub(one),
+            Bound::Unbounded => T::MAX,
+        };
+
+        debug_assert!(lo <= hi, "invalid integer range bounds");
+
+        u.int_in_range(lo..=hi)
+    }
+
+    pub fn vec_of_f64s(
+        u: &mut Unstructured,
+        len: usize,
+        range: impl RangeBounds<f64> + Clone,
+    ) -> Result<Vec<f64>> {
+        let mut vec = Vec::with_capacity(len);
+        for _ in 0..len {
+            vec.push(gen_f64(u, range.clone())?);
+        }
+
+        Ok(vec)
+    }
+
     impl<'a> Arbitrary<'a> for Input {
         fn arbitrary(u: &mut Unstructured<'a>) -> Result<Self> {
             let energy_supply = arbitrary_arcstr_keyed_indexmap(u)?;
             let control = arbitrary_arcstr_keyed_indexmap(u)?;
             let zone = arbitrary_arcstr_keyed_indexmap(u)?;
+            let simulation_time: SimulationTime = u.arbitrary()?;
 
-            let _ctx = GenContext {
+            let ctx = GenContext {
                 controls: control.keys().cloned().collect(),
                 energy_supplies: energy_supply.keys().cloned().collect(),
                 zones: zone.keys().cloned().collect(),
+                simulation_timesteps: simulation_time.total_steps(),
             };
 
             Ok(Self {
@@ -7326,7 +7452,8 @@ mod arb {
                 control,
                 energy_supply,
                 water_heating_events: u.arbitrary()?,
-                external_conditions: u.arbitrary()?,
+                external_conditions: ExternalConditionsInput::arbitrary_with_context(u, &ctx)?
+                    .into(),
                 heat_source_wet: arbitrary_arcstr_keyed_indexmap(u)?,
                 hot_water_demand: u.arbitrary()?,
                 hot_water_source: arbitrary_arcstr_keyed_indexmap(u)?,
@@ -7334,7 +7461,7 @@ mod arb {
                 internal_gains: arbitrary_arcstr_keyed_indexmap(u)?,
                 on_site_generation: arbitrary_arcstr_keyed_indexmap(u)?,
                 pre_heated_water_source: arbitrary_arcstr_keyed_indexmap(u)?,
-                simulation_time: u.arbitrary()?,
+                simulation_time,
                 smart_appliance_controls: arbitrary_arcstr_keyed_indexmap(u)?,
                 space_cool_system: arbitrary_arcstr_keyed_indexmap(u)?,
                 space_heat_system: arbitrary_arcstr_keyed_indexmap(u)?,
@@ -7352,6 +7479,45 @@ mod arb {
         controls: SmallVec<[ArcStr; 2]>,
         energy_supplies: SmallVec<[ArcStr; 2]>,
         zones: SmallVec<[ArcStr; 2]>,
+        simulation_timesteps: usize,
+    }
+
+    trait ArbitraryWithContext<'a>: Arbitrary<'a> {
+        fn arbitrary_with_context(u: &mut Unstructured<'a>, ctx: &GenContext) -> Result<Self>;
+    }
+
+    impl<'a> Arbitrary<'a> for SimulationTime {
+        fn arbitrary(_u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
+            // just use 4 days at an FHS-esque simulation time step (a half-hour)
+            Ok(SimulationTime::new(0., 96., 0.5))
+        }
+    }
+
+    impl<'a> ArbitraryWithContext<'a> for ExternalConditionsInput {
+        fn arbitrary_with_context(u: &mut Unstructured<'a>, ctx: &GenContext) -> Result<Self> {
+            let mut base: Self = u.arbitrary()?;
+
+            let GenContext {
+                simulation_timesteps,
+                ..
+            } = *ctx;
+
+            // now override where are using contextual information
+            base.air_temperatures = Some(vec_of_f64s(u, simulation_timesteps, -100.0..70.0)?);
+            base.diffuse_horizontal_radiation =
+                Some(vec_of_f64s(u, simulation_timesteps, 0.0..1000.0)?);
+            base.direct_beam_radiation = Some(vec_of_f64s(u, simulation_timesteps, 0.0..1000.0)?);
+            base.solar_reflectivity_of_ground =
+                Some(vec_of_f64s(u, simulation_timesteps, 0.0..1.0)?);
+            base.wind_directions = Some(
+                (0..simulation_timesteps)
+                    .map(|_| u.arbitrary())
+                    .collect::<Result<_, _>>()?,
+            );
+            base.wind_speeds = Some(vec_of_f64s(u, simulation_timesteps, 0.0..300.0)?);
+
+            Ok(base)
+        }
     }
 }
 
