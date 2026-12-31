@@ -80,7 +80,9 @@ use crate::core::units::{
 use crate::core::water_heat_demand::cold_water_source::ColdWaterSource;
 #[cfg(test)]
 use crate::core::water_heat_demand::dhw_demand::tests::HotWaterSourceMockKind;
-use crate::core::water_heat_demand::dhw_demand::{DomesticHotWaterDemand, WaterHeatingCalculation};
+use crate::core::water_heat_demand::dhw_demand::{
+    DomesticHotWaterDemand, WaterHeatingCalculation, WaterHeatingError,
+};
 use crate::core::water_heat_demand::dhw_demand::{OutletType, ELECTRIC_SHOWERS_HWS_NAME};
 use crate::core::water_heat_demand::misc::WaterEventResult;
 use crate::input::{
@@ -2981,11 +2983,14 @@ impl Corpus {
                 primary_pw_losses,
                 storage_losses,
                 gains_internal_dhw,
-            } = self.domestic_hot_water_demand.calc_water_heating(
-                t_it,
-                self.temp_internal_air_prev_timestep(),
-                self.external_conditions.air_temp(t_it),
-            )?;
+            } = self
+                .domestic_hot_water_demand
+                .calc_water_heating(
+                    t_it,
+                    self.temp_internal_air_prev_timestep(),
+                    self.external_conditions.air_temp(t_it),
+                )
+                .map_err(RunError::WaterHeating)?;
 
             let mut gains_internal_dhw_on_site_generation = gains_internal_dhw
                 .into_values()
@@ -7774,6 +7779,10 @@ pub enum RunError {
     General(#[from] anyhow::Error),
     #[error("An obscure and unexpected error happened: {0}")]
     Obscure(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+    #[error(
+        "An error was encountered while running the water heating aspect of the simulation: {0}"
+    )]
+    WaterHeating(#[source] WaterHeatingError),
 }
 
 pub type RunResult<T> = Result<T, RunError>;

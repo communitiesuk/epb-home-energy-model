@@ -2175,7 +2175,7 @@ impl HeatBatteryPcm {
                         // boundary detection
                         self.pipework.calculate_primary_pipework_losses(
                             0.0,
-                            Some(*temp_flow_max),
+                            *temp_flow_max,
                             Some(true),
                             timestep,
                         )?;
@@ -2288,7 +2288,7 @@ impl HeatBatteryPcm {
                 )?;
                 self.pipework.calculate_primary_pipework_losses(
                     0.0,
-                    Some(*temp_flow_max),
+                    *temp_flow_max,
                     Some(true),
                     timestep,
                 )?;
@@ -2314,7 +2314,7 @@ impl HeatBatteryPcm {
                 )?;
                 self.pipework.calculate_primary_pipework_losses(
                     0.,
-                    Some(temp_flow),
+                    temp_flow,
                     Some(true),
                     timestep,
                 )?;
@@ -2335,7 +2335,7 @@ impl HeatBatteryPcm {
                 let (pipework_losses_kwh, primary_gains_w) =
                     self.pipework.calculate_primary_pipework_losses(
                         energy_demand_total,
-                        Some(temp_flow),
+                        temp_flow,
                         Some(true),
                         timestep,
                     )?;
@@ -8156,7 +8156,7 @@ mod tests {
             let (losses, gains) = battery
                 .read()
                 .pipework
-                .calculate_primary_pipework_losses(5.0, Some(65.0), Some(true), timestep)
+                .calculate_primary_pipework_losses(5.0, 65.0, Some(true), timestep)
                 .unwrap();
 
             assert_eq!(losses, 0.0);
@@ -8194,14 +8194,14 @@ mod tests {
             battery
                 .read()
                 .pipework
-                .calculate_primary_pipework_losses(5.0, Some(65.0), Some(true), timestep)
+                .calculate_primary_pipework_losses(5.0, 65.0, Some(true), timestep)
                 .unwrap();
 
             // Timestep 2: heating stops (end of event)
             let (losses, _) = battery
                 .read()
                 .pipework
-                .calculate_primary_pipework_losses(0.0, Some(65.0), Some(true), timestep)
+                .calculate_primary_pipework_losses(0.0, 65.0, Some(true), timestep)
                 .unwrap();
 
             // Python mocks the gains so assertions have been skipped. Only an assertion for losses is made.
@@ -8233,7 +8233,7 @@ mod tests {
             let (_, gains) = battery
                 .read()
                 .pipework
-                .calculate_primary_pipework_losses(5.0, Some(65.0), Some(true), timestep)
+                .calculate_primary_pipework_losses(5.0, 65.0, Some(true), timestep)
                 .unwrap();
 
             // Python mocks the returns so assertions for losses here are skipped.

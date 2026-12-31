@@ -128,7 +128,7 @@ impl PrimaryPipeworkLossesMixin {
     pub(crate) fn calculate_primary_pipework_losses(
         &self,
         energy_input: f64,
-        temp_flow: Option<f64>,
+        temp_flow: f64,
         update_tracking: Option<bool>,
         timestep: Timestep,
     ) -> anyhow::Result<(f64, f64)> {
@@ -155,12 +155,7 @@ impl PrimaryPipeworkLossesMixin {
                     self.temp_internal_air_fn.clone(),
                     timestep,
                 );
-                let cool_down_loss = pipework.calculate_cool_down_loss(
-                    temp_flow.ok_or_else(|| {
-                        anyhow!("temp_flow required when calling calculate_cool_down_loss")
-                    })?,
-                    temp_surrounding,
-                );
+                let cool_down_loss = pipework.calculate_cool_down_loss(temp_flow, temp_surrounding);
                 pipework_losses_kwh += cool_down_loss;
 
                 // Between-event losses: pipe cooled from previous event's
@@ -190,12 +185,8 @@ impl PrimaryPipeworkLossesMixin {
                     self.temp_internal_air_fn.clone(),
                     timestep,
                 );
-                let steady_state_loss_w = pipework.calculate_steady_state_heat_loss(
-                    temp_flow.ok_or_else(|| {
-                        anyhow!("temp_flow required when calling calculate_steady_state_heat_loss")
-                    })?,
-                    temp_surrounding,
-                );
+                let steady_state_loss_w =
+                    pipework.calculate_steady_state_heat_loss(temp_flow, temp_surrounding);
                 if matches!(pipework.location(), PipeworkLocation::Internal) {
                     primary_gains_w += steady_state_loss_w;
                 }
@@ -218,12 +209,9 @@ impl PrimaryPipeworkLossesMixin {
                 self.temp_surrounding_prev_heating_event
                     .get(pipe_idx).ok_or_else(|| anyhow!("Index ({pipe_idx}) out of bounds for temp_surrounding_prev_heating_event"))?.store(temp_surrounding, Ordering::SeqCst);
                 if matches!(pipework.location(), PipeworkLocation::Internal) {
-                    primary_gains_w += pipework.calculate_cool_down_loss(
-                        temp_flow.ok_or_else(|| {
-                            anyhow!("temp_flow required when calling calculate_cool_down_loss")
-                        })?,
-                        temp_surrounding,
-                    ) * WATTS_PER_KILOWATT as f64
+                    primary_gains_w += pipework
+                        .calculate_cool_down_loss(temp_flow, temp_surrounding)
+                        * WATTS_PER_KILOWATT as f64
                         / timestep.step;
                 }
             }
@@ -325,7 +313,7 @@ mod tests {
             (losses, gains) = mixin
                 .calculate_primary_pipework_losses(
                     5.,
-                    Some(55.),
+                    55.,
                     Some(true),
                     simtime.iter().current_iteration(),
                 )
@@ -352,7 +340,7 @@ mod tests {
             (losses, gains) = mixin
                 .calculate_primary_pipework_losses(
                     0.,
-                    Some(55.),
+                    55.,
                     Some(true),
                     simtime.iter().current_iteration(),
                 )
@@ -380,7 +368,7 @@ mod tests {
         for t_it in simtime.iter() {
             results.push(
                 mixin
-                    .calculate_primary_pipework_losses(3., Some(55.), Some(true), t_it)
+                    .calculate_primary_pipework_losses(3., 55., Some(true), t_it)
                     .unwrap(),
             );
         }
@@ -408,7 +396,7 @@ mod tests {
         for t_it in simtime.iter() {
             results.push(
                 mixin
-                    .calculate_primary_pipework_losses(3., Some(55.), Some(true), t_it)
+                    .calculate_primary_pipework_losses(3., 55., Some(true), t_it)
                     .unwrap(),
             );
         }
@@ -433,7 +421,7 @@ mod tests {
         for t_it in simtime.iter() {
             results.push(
                 mixin
-                    .calculate_primary_pipework_losses(3., Some(55.), Some(true), t_it)
+                    .calculate_primary_pipework_losses(3., 55., Some(true), t_it)
                     .unwrap(),
             );
         }
@@ -461,7 +449,7 @@ mod tests {
         let mut results = vec![mixin
             .calculate_primary_pipework_losses(
                 3.,
-                Some(55.),
+                55.,
                 Some(true),
                 simtime.iter().current_iteration(),
             )
@@ -472,7 +460,7 @@ mod tests {
             mixin
                 .calculate_primary_pipework_losses(
                     0.,
-                    Some(55.),
+                    55.,
                     Some(true),
                     simtime.iter().current_iteration(),
                 )
@@ -484,7 +472,7 @@ mod tests {
             mixin
                 .calculate_primary_pipework_losses(
                     0.,
-                    Some(55.),
+                    55.,
                     Some(true),
                     simtime.iter().current_iteration(),
                 )
@@ -520,7 +508,7 @@ mod tests {
         let (losses_first_start, _) = mixin
             .calculate_primary_pipework_losses(
                 3.,
-                Some(55.),
+                55.,
                 Some(true),
                 simtime.iter().current_iteration(),
             )
@@ -530,7 +518,7 @@ mod tests {
         mixin
             .calculate_primary_pipework_losses(
                 0.,
-                Some(55.),
+                55.,
                 Some(true),
                 simtime.iter().current_iteration(),
             )
@@ -544,7 +532,7 @@ mod tests {
         let (losses_second_start, _) = mixin
             .calculate_primary_pipework_losses(
                 3.,
-                Some(55.),
+                55.,
                 Some(true),
                 simtime.iter().current_iteration(),
             )
@@ -574,7 +562,7 @@ mod tests {
         mixin
             .calculate_primary_pipework_losses(
                 3.,
-                Some(55.),
+                55.,
                 Some(true),
                 simtime.iter().current_iteration(),
             )
@@ -584,7 +572,7 @@ mod tests {
         mixin
             .calculate_primary_pipework_losses(
                 0.,
-                Some(55.),
+                55.,
                 Some(true),
                 simtime.iter().current_iteration(),
             )
@@ -598,7 +586,7 @@ mod tests {
         let (_, gains) = mixin
             .calculate_primary_pipework_losses(
                 3.,
-                Some(55.),
+                55.,
                 Some(true),
                 simtime.iter().current_iteration(),
             )
@@ -633,7 +621,7 @@ mod tests {
         mixin
             .calculate_primary_pipework_losses(
                 3.,
-                Some(55.),
+                55.,
                 Some(true),
                 simtime.iter().current_iteration(),
             )
@@ -643,7 +631,7 @@ mod tests {
         let (_, gains) = mixin
             .calculate_primary_pipework_losses(
                 1e-11,
-                Some(55.),
+                55.,
                 Some(true),
                 simtime.iter().current_iteration(),
             )
@@ -676,7 +664,7 @@ mod tests {
         for t_it in simtime.iter() {
             results.push(
                 mixin
-                    .calculate_primary_pipework_losses(3., Some(55.), None, t_it)
+                    .calculate_primary_pipework_losses(3., 55., None, t_it)
                     .unwrap(),
             );
         }

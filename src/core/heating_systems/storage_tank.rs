@@ -878,7 +878,7 @@ impl StorageTank {
                         let (primary_pipework_losses_kwh, _) =
                             self.pipework.calculate_primary_pipework_losses(
                                 energy_potential,
-                                temp_flow.into(),
+                                temp_flow,
                                 Some(false),
                                 simulation_time,
                             )?;
@@ -1233,7 +1233,7 @@ impl StorageTank {
                 let (primary_pipework_losses_kwh, primary_gains) =
                     self.pipework.calculate_primary_pipework_losses(
                         input_energy_adj,
-                        temp_flow,
+                        temp_flow.ok_or_else(|| anyhow!("A value for temp_flow is expected for calculating primary pipework losses"))?,
                         None,
                         timestep,
                     )?;
@@ -2302,7 +2302,7 @@ impl SmartHotWaterTank {
                             .pipework
                             .calculate_primary_pipework_losses(
                                 energy_potential,
-                                Some(temp_flow),
+                                temp_flow,
                                 Some(false),
                                 simulation_time,
                             )?;
@@ -5910,12 +5910,7 @@ mod tests {
             assert_eq!(
                 storage_tank_with_pipework
                     .pipework
-                    .calculate_primary_pipework_losses(
-                        input_energy_adj,
-                        setpnt_max.into(),
-                        None,
-                        t_it
-                    )
+                    .calculate_primary_pipework_losses(input_energy_adj, setpnt_max, None, t_it)
                     .unwrap(),
                 [
                     (0.0, 0.0),
@@ -5943,12 +5938,7 @@ mod tests {
             assert_eq!(
                 storage_tank_with_pipework
                     .pipework
-                    .calculate_primary_pipework_losses(
-                        input_energy_adj,
-                        setpnt_max.into(),
-                        None,
-                        t_it
-                    )
+                    .calculate_primary_pipework_losses(input_energy_adj, setpnt_max, None, t_it)
                     .unwrap(),
                 if t_idx == 0 {
                     expected_first

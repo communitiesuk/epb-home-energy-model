@@ -30,6 +30,7 @@ use ordered_float::OrderedFloat;
 use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
 use std::sync::Arc;
+use thiserror::Error;
 
 pub(crate) const ELECTRIC_SHOWERS_HWS_NAME: &str = "_electric_showers";
 
@@ -683,19 +684,23 @@ impl DomesticHotWaterDemand {
         simtime: Timestep,
         internal_air_temperature: f64,
         external_air_temperature: f64,
-    ) -> anyhow::Result<WaterHeatingCalculation> {
+    ) -> Result<WaterHeatingCalculation, WaterHeatingError> {
         let HotWaterDemandResult {
             hw_demand_vol,
             hw_duration,
             no_events,
             hw_energy_demand_at_tapping_points,
             usage_events,
-        } = self.hot_water_demand(simtime)?;
+        } = self
+            .hot_water_demand(simtime)
+            .map_err(WaterHeatingError::Placeholder)?;
 
         // Running heat sources of pre-heated tanks and updating thermal losses, etc.
         for hot_water_source in self.pre_heated_water_sources.values() {
             // Note Python passes None - we are assuming an empty vec is the same behaviour
-            hot_water_source.demand_hot_water(&[], simtime)?;
+            hot_water_source
+                .demand_hot_water(&[], simtime)
+                .map_err(WaterHeatingError::Placeholder)?;
         }
 
         let mut hw_energy_demand_at_hot_water_source: IndexMap<ArcStr, f64> = Default::default();
@@ -746,7 +751,8 @@ impl DomesticHotWaterDemand {
 
             hw_energy_output.insert(
                 hws_name.clone(),
-                hws.demand_hot_water(&filtered_events, simtime)?,
+                hws.demand_hot_water(&filtered_events, simtime)
+                    .map_err(WaterHeatingError::Placeholder)?,
             );
 
             // Convert from litres to kWh
@@ -754,8 +760,9 @@ impl DomesticHotWaterDemand {
             let cold_water_source = hws.get_cold_water_source();
             hw_energy_demand_at_hot_water_source.insert(hws_name.clone(), 0.);
             for event in &filtered_events {
-                let list_temperature_volume =
-                    cold_water_source.get_temp_cold_water(event.volume_hot, simtime)?;
+                let list_temperature_volume = cold_water_source
+                    .get_temp_cold_water(event.volume_hot, simtime)
+                    .map_err(WaterHeatingError::Placeholder)?;
                 let sum_t_by_v = list_temperature_volume
                     .iter()
                     .map(|(t, v)| t * v)
@@ -903,6 +910,14 @@ pub(crate) struct WaterHeatingCalculation {
     pub(crate) primary_pw_losses: IndexMap<ArcStr, f64>,
     pub(crate) storage_losses: IndexMap<ArcStr, f64>,
     pub(crate) gains_internal_dhw: IndexMap<ArcStr, f64>,
+}
+
+#[derive(Debug, Error)]
+pub enum WaterHeatingError {
+    #[error("General water heating error: {0}")]
+    General(#[source] anyhow::Error),
+    #[error("{0}")]
+    Placeholder(#[source] anyhow::Error), // placeholder variant which should be removed once options have better variants
 }
 
 fn shower_from_input(
