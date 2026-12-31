@@ -228,7 +228,7 @@ impl ExternalConditions {
         direct_beam_conversion_needed: bool,
         shading_segments: Option<Vec<ShadingSegment>>,
         #[cfg(test)] skip_shading_validation: Option<bool>, // escape hatch for some test cases that don't pass valid shading segments
-    ) -> anyhow::Result<Self> {
+    ) -> Result<Self, InvalidShadingSegmentsError> {
         // this is not done in upstream Python, but validate shading segments here so we don't need
         // to check them again during the lifetime of this object
         #[cfg(not(test))]
@@ -942,23 +942,25 @@ impl ExternalConditions {
         unreachable!("Solar segment is always expected to be findable with a validated set.")
     }
 
-    fn validate_shading_segments(segments: &[ShadingSegment]) -> Result<(), anyhow::Error> {
+    fn validate_shading_segments(
+        segments: &[ShadingSegment],
+    ) -> Result<(), InvalidShadingSegmentsError> {
         // check start of first segment is same as end of last
         let first_start = segments
             .first()
-            .ok_or_else(|| anyhow!("Shading segments are empty"))?
+            .ok_or_else(|| InvalidShadingSegmentsError("Shading segments are empty".to_string()))?
             .start360
             .angle();
         let last_end = segments
             .last()
-            .ok_or_else(|| anyhow!("Shading segments are empty"))?
+            .ok_or_else(|| InvalidShadingSegmentsError("Shading segments are empty".to_string()))?
             .end360
             .angle();
 
         if first_start.rem_euclid(360.0) != last_end.rem_euclid(360.0) {
-            return Err(anyhow!(
-                "First shading segment start orientation is not same as last shading segment end orientation. Check shading inputs.",
-            ));
+            return Err(
+                InvalidShadingSegmentsError("First shading segment start orientation is not same as last shading segment end orientation. Check shading inputs.".to_string())
+            );
         }
 
         let mut previous_segment_end: Option<Orientation360> = None;
@@ -966,18 +968,20 @@ impl ExternalConditions {
         for segment in segments {
             if let Some(previous_end) = previous_segment_end {
                 if segment.start360.angle() != previous_end.angle() {
-                    return Err(anyhow!(
+                    return Err(format!(
                         "Shading segments do not tesselate. Check shading inputs. Angles were: {} and {}",
                         previous_end.angle(),
                         segment.start360.angle(),
-                    ));
+                    ).into());
                 }
             }
             previous_segment_end.replace(segment.end360);
             if segment.start360.angle() > segment.end360.angle() {
-                return Err(anyhow!(
-                    "Start orientation is greater than the end orientation. Check shading inputs.",
-                ));
+                return Err(
+                    "Start orientation is greater than the end orientation. Check shading inputs."
+                        .to_string()
+                        .into(),
+                );
             }
         }
 
@@ -2024,6 +2028,16 @@ impl ExternalConditions {
     }
 }
 
+#[derive(Debug, Error)]
+#[error("The shading segments supplied were invalid: {0}")]
+pub struct InvalidShadingSegmentsError(String);
+
+impl From<String> for InvalidShadingSegmentsError {
+    fn from(value: String) -> Self {
+        InvalidShadingSegmentsError(value)
+    }
+}
+
 type ArcAngle = (((f64, f64), (f64, f64)), ((f64, f64), (f64, f64)), f64);
 type SegAngle = (((f64, f64), (f64, f64)), f64);
 
@@ -2292,6 +2306,7 @@ pub fn create_external_conditions(
         #[cfg(test)]
         None,
     )
+    .map_err(|e| anyhow!(e))
 }
 
 fn missing_data_error(field: &'static str) -> ExternalConditionsDataMissingError {
@@ -3141,7 +3156,7 @@ mod tests {
 
     fn external_conditions_with_shading(
         segments: Vec<ShadingSegment>,
-    ) -> anyhow::Result<ExternalConditions> {
+    ) -> Result<ExternalConditions, InvalidShadingSegmentsError> {
         ExternalConditions::new(
             &simulation_time().iter(),
             air_temps(),

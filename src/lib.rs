@@ -21,13 +21,14 @@ pub mod summing;
 pub mod warnings;
 
 use crate::core::energy_supply::tariff_data::TariffData;
-use crate::core::external_conditions::ExternalConditions;
+use crate::core::external_conditions::{ExternalConditions, InvalidShadingSegmentsError};
 use crate::core::simulation_time::SimulationTime;
 use crate::core::units::{convert_profile_to_daily, WATTS_PER_KILOWATT};
 use crate::corpus::{
-    Corpus, NumberOrDivisionByZero, OutputOptions, ResultsAnnual, ResultsPerTimestep,
+    BuildError, Corpus, NumberOrDivisionByZero, OutputOptions, ResultsAnnual, ResultsPerTimestep,
+    RunResult,
 };
-use crate::errors::{HemCoreError, HemError, NotImplementedError};
+use crate::errors::HemError;
 use crate::input::{ExternalConditionsInput, HotWaterSourceDetails, Input};
 use crate::output::{Output, OutputEmitters, OutputStatic, OUTPUT_ZONE_DATA_FIELD_HEADINGS};
 use crate::output_writer::OutputWriter;
@@ -234,10 +235,10 @@ pub fn run_project_from_input_file(
         RunInput::Read(read) => {
             let mut reader = read.write();
             serde_json::from_reader(&mut *reader)
-                .map_err(|err| HemError::InvalidRequest(anyhow!(err)))?
+                .map_err(|err| HemError::InvalidRequest(err.into()))?
         }
     };
-    let input = finalize(input)?;
+    let input = finalize(input).map_err(|err| HemError::InvalidRequest(err.into()))?;
 
     let results = run_project(
         input,
@@ -259,7 +260,8 @@ pub fn run_project_from_input_file(
             steps_in_hours,
             heat_balance,
             detailed_output_heating_cooling,
-        )?;
+        )
+        .map_err(HemError::ErrorWritingOutputFiles)?;
     }
 
     Ok(results)
@@ -273,7 +275,7 @@ pub fn run_project(
     heat_balance: bool,
     detailed_output_heating_cooling: bool,
 ) -> Result<CalculationResult, HemError> {
-    read_tariff_file(&mut input, tariff_data_file)?;
+    read_tariff_file(&mut input, tariff_data_file).map_err(HemError::ErrorFromBadStandingFiles)?;
 
     catch_unwind(AssertUnwindSafe(|| {
         #[instrument(skip_all)]
@@ -295,16 +297,19 @@ pub fn run_project(
             Ok(input)
         }
 
-        let input: Arc<Input> = merge_external_conditions_data(input, external_conditions_data
+        let input: Arc<Input> = merge_external_conditions_data(
+            input,
+            external_conditions_data
             .as_ref()
-            .map(ExternalConditionsInput::from))?
+            .map(ExternalConditionsInput::from)
+        ).map_err(HemError::InsufficientContextualData)?
             .into();
 
         // 1. Determine external conditions to use for calculations.
         #[instrument(skip_all)]
         fn resolve_external_conditions(
             input: &Input,
-        ) -> anyhow::Result<ExternalConditions> {
+        ) -> Result<ExternalConditions, InvalidShadingSegmentsError> {
             external_conditions_from_input(
                 input.external_conditions.clone(),
                 input.simulation_time,
@@ -312,7 +317,7 @@ pub fn run_project(
         }
 
         let corpus = {
-            let external_conditions = resolve_external_conditions(&input)?;
+            let external_conditions = resolve_external_conditions(&input).map_err(|e| HemError::InvalidRequest(e.into()))?;
 
             // 2. Build corpus from input and external conditions.
             #[instrument(skip_all)]
@@ -322,13 +327,13 @@ pub fn run_project(
                 tariff_data_file: Option<&str>,
                 print_heat_balance: bool,
                 detailed_output_heating_cooling: bool,
-            ) -> anyhow::Result<Corpus> {
+            ) -> Result<Corpus, BuildError> {
                 let output_options = OutputOptions { print_heat_balance, detailed_output_heating_cooling };
-                Corpus::from_inputs(input, Some(external_conditions), tariff_data_file, &output_options).map_err(|e| anyhow!(e))
+                Corpus::from_inputs(input, Some(external_conditions), tariff_data_file, &output_options)
             }
 
             build_corpus(input.clone(), &external_conditions, tariff_data_file, heat_balance, detailed_output_heating_cooling).map_err(|e| {
-                capture_specific_error_case(&e).unwrap_or_else(|| HemError::InvalidRequest(e))
+                 HemError::InvalidRequest(e.into())
             })?
         };
 
@@ -336,15 +341,14 @@ pub fn run_project(
         #[instrument(skip_all)]
         fn run_hem_calculation(
             corpus: &Corpus,
-        ) -> anyhow::Result<Output> {
+        ) -> RunResult<Output> {
             corpus.run()
         }
 
         // catch_unwind here catches any downstream panics so we can at least map to the right HemError variant
         let output = match catch_unwind(AssertUnwindSafe(|| {
             run_hem_calculation(&corpus).map_err(|e| {
-                capture_specific_error_case(&e)
-                    .unwrap_or_else(|| HemError::FailureInCalculation(HemCoreError::new(e)))
+                 HemError::FailureInCalculation(e)
             })
         })) {
             Ok(results) => results?,
@@ -507,14 +511,6 @@ pub fn write_core_output_files(
     Ok(())
 }
 
-fn capture_specific_error_case(e: &anyhow::Error) -> Option<HemError> {
-    if let Some(e) = e.downcast_ref::<NotImplementedError>() {
-        return Some(HemError::NotImplemented(e.clone()));
-    }
-
-    None
-}
-
 pub struct CalculationResult {
     pub output: Output,
     pub input: Arc<Input>,
@@ -529,7 +525,7 @@ impl CalculationResult {
 pub fn external_conditions_from_input(
     input: Arc<ExternalConditionsInput>,
     simulation_time: SimulationTime,
-) -> anyhow::Result<ExternalConditions> {
+) -> Result<ExternalConditions, InvalidShadingSegmentsError> {
     ExternalConditions::new(
         &simulation_time.iter(),
         input.air_temperatures.clone().unwrap_or_default(),

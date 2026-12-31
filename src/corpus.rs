@@ -2826,7 +2826,7 @@ impl Corpus {
         Ok((unmet_demand_heat, unmet_demand_cool_mag))
     }
 
-    pub fn run(&self) -> anyhow::Result<Output> {
+    pub fn run(&self) -> RunResult<Output> {
         let simulation_time = self.simulation_time.as_ref().to_owned();
         let vec_capacity = || Vec::with_capacity(simulation_time.total_steps());
 
@@ -3034,7 +3034,7 @@ impl Corpus {
 
             // if there were any obscure errors here reported via the reporter, report them up
             if let Some(error) = self.obscure_error_reporter.found_error() {
-                return Err(anyhow!(error));
+                return Err(anyhow!(error).into());
             }
 
             // Perform calculations that can only be done after all heating
@@ -7765,6 +7765,18 @@ impl From<ExternalConditionsDataMissingError> for BuildError {
         Self::ExternalConditionsFieldValuesMissing(err.field)
     }
 }
+
+/// An error encountered when running the simulation on the corpus.
+#[derive(Debug, Error)]
+pub enum RunError {
+    #[non_exhaustive]
+    #[error(transparent)]
+    General(#[from] anyhow::Error),
+    #[error("An obscure and unexpected error happened: {0}")]
+    Obscure(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+}
+
+pub type RunResult<T> = Result<T, RunError>;
 
 #[cfg(test)]
 mod tests {

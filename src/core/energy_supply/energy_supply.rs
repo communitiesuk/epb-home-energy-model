@@ -3,7 +3,6 @@ use crate::core::energy_supply::elec_battery::ElectricBattery;
 use crate::core::energy_supply::tariff_data::TariffData;
 use crate::core::heating_systems::storage_tank::SurplusDiverting;
 use crate::core::simulation_time::Timestep;
-use crate::errors::NotImplementedError;
 use crate::input::FuelType;
 use accurate::{sum::Sum2, traits::*};
 use anyhow::{anyhow, bail};
@@ -912,7 +911,7 @@ impl EnergySupply {
             .sum_with_accumulator::<Sum2<_>>();
 
         self.beta_factor[timestep_idx].store(
-            self.beta_factor_function(-supplies_sum, demands_sum, BetaFactorFunction::Pv)?,
+            self.beta_factor_function(-supplies_sum, demands_sum, BetaFactorFunction::Pv),
             Ordering::SeqCst,
         );
         let current_beta_factor = self.beta_factor[timestep_idx].load(Ordering::SeqCst);
@@ -1065,25 +1064,23 @@ impl EnergySupply {
         supply: f64,
         demand: f64,
         beta_factor_function: BetaFactorFunction,
-    ) -> Result<f64, NotImplementedError> {
+    ) -> f64 {
         if relative_eq!(supply, 0., epsilon = 1e-10, max_relative = 1e-9) {
-            return Ok(1.);
+            return 1.;
         }
         if relative_eq!(demand, 0., epsilon = 1e-10, max_relative = 1e-9) {
-            return Ok(0.);
+            return 0.;
         }
 
         let demand_ratio = supply / demand;
         let beta_factor = match beta_factor_function {
             BetaFactorFunction::Pv => min_of_2(0.6748 * demand_ratio.powf(-0.703), 1.),
             BetaFactorFunction::Wind => {
-                return Err(NotImplementedError::new(
-                    "Wind beta factor function is not implemented upstream",
-                ));
+                unreachable!("Wind beta factor function is not implemented upstream and not expected to be used")
             } // wind is mentioned in Python but currently commented out
         };
 
-        Ok(min_of_2(beta_factor, 1. / demand_ratio))
+        min_of_2(beta_factor, 1. / demand_ratio)
     }
 
     #[cfg(test)]
@@ -2866,18 +2863,30 @@ mod tests {
         }
 
         // When beta_factor_function is not PV (not captured when calling get_beta_factor())
-        assert!(energy_supply
-            .read()
-            .beta_factor_function(1., 1., BetaFactorFunction::Wind)
-            .is_err());
+        // extracted to next test (test_beta_factor_bad_option)
+
         // When there is no demand, beta_factor_function returns 0
         assert_eq!(
             energy_supply
                 .read()
-                .beta_factor_function(5., 0., BetaFactorFunction::Pv)
-                .unwrap(),
+                .beta_factor_function(5., 0., BetaFactorFunction::Pv),
             0.
         );
+    }
+
+    #[rstest]
+    #[should_panic]
+    fn test_beta_factor_bad_option(
+        energy_supply_connections: (
+            EnergySupplyConnection,
+            EnergySupplyConnection,
+            Arc<RwLock<EnergySupply>>,
+        ),
+    ) {
+        let (_, _, energy_supply) = energy_supply_connections;
+        energy_supply
+            .read()
+            .beta_factor_function(1., 1., BetaFactorFunction::Wind);
     }
 
     #[rstest]
