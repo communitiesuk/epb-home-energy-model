@@ -7457,7 +7457,7 @@ pub(crate) mod arb {
                 heat_source_wet: arbitrary_arcstr_keyed_indexmap(u)?,
                 hot_water_demand: u.arbitrary()?,
                 hot_water_source: arbitrary_arcstr_keyed_indexmap(u)?,
-                infiltration_ventilation: u.arbitrary()?,
+                infiltration_ventilation: InfiltrationVentilation::arbitrary_with_context(u, &ctx)?,
                 internal_gains: arbitrary_arcstr_keyed_indexmap(u)?,
                 on_site_generation: arbitrary_arcstr_keyed_indexmap(u)?,
                 pre_heated_water_source: arbitrary_arcstr_keyed_indexmap(u)?,
@@ -7482,9 +7482,36 @@ pub(crate) mod arb {
         simulation_timesteps: usize,
     }
 
+    impl GenContext {
+        fn optional_control(&self, u: &mut Unstructured<'_>) -> Result<Option<ArcStr>> {
+            Ok(if u.ratio(2, 7)? {
+                None
+            } else {
+                Some(self.control(u)?)
+            })
+        }
+
+        fn control(&self, u: &mut Unstructured<'_>) -> Result<ArcStr> {
+            Ok(self.controls[u.int_in_range(0..=(self.controls.len() - 1))?].clone())
+        }
+
+        fn energy_supply(&self, u: &mut Unstructured<'_>) -> Result<ArcStr> {
+            Ok(self.energy_supplies[u.int_in_range(0..=(self.energy_supplies.len() - 1))?].clone())
+        }
+
+        fn zone(&self, u: &mut Unstructured<'_>) -> Result<ArcStr> {
+            Ok(self.zones[u.int_in_range(0..=(self.zones.len() - 1))?].clone())
+        }
+    }
+
     trait ArbitraryWithContext<'a>: Arbitrary<'a> {
         fn arbitrary_with_context(u: &mut Unstructured<'a>, ctx: &GenContext) -> Result<Self>;
     }
+
+    // series of implementations of ArbitraryWithContext
+    // the pattern is generally that we generate an arbitrary value containing placeholders, then
+    // override some fields with information from the context (such as number of simulation
+    // timesteps, energy supply names, and so on)
 
     impl<'a> Arbitrary<'a> for SimulationTime {
         fn arbitrary(_u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
@@ -7515,6 +7542,54 @@ pub(crate) mod arb {
                     .collect::<Result<_, _>>()?,
             );
             base.wind_speeds = Some(vec_of_f64s(u, simulation_timesteps, 0.0..300.0)?);
+
+            Ok(base)
+        }
+    }
+
+    impl<'a> ArbitraryWithContext<'a> for InfiltrationVentilation {
+        fn arbitrary_with_context(u: &mut Unstructured<'a>, ctx: &GenContext) -> Result<Self> {
+            let mut base: Self = u.arbitrary()?;
+
+            base.control_window_adjust = ctx.optional_control(u)?;
+            base.mechanical_ventilation = base
+                .mechanical_ventilation
+                .keys()
+                .map(|key| {
+                    Ok((
+                        key.clone(),
+                        MechanicalVentilation::arbitrary_with_context(u, ctx)?,
+                    ))
+                })
+                .collect::<Result<_, _>>()?;
+            base.vent_adjust_controls =
+                VentAdjustControlReferences::arbitrary_with_context(u, ctx)?;
+
+            Ok(base)
+        }
+    }
+
+    impl<'a> ArbitraryWithContext<'a> for VentAdjustControlReferences {
+        fn arbitrary_with_context(u: &mut Unstructured<'a>, ctx: &GenContext) -> Result<Self> {
+            Ok(if u.ratio(5, 7)? {
+                Self::Unified {
+                    control_vent_adjust: ctx.control(u)?,
+                }
+            } else {
+                Self::Bounded {
+                    control_vent_adjust_min: ctx.optional_control(u)?,
+                    control_vent_adjust_max: ctx.optional_control(u)?,
+                }
+            })
+        }
+    }
+
+    impl<'a> ArbitraryWithContext<'a> for MechanicalVentilation {
+        fn arbitrary_with_context(u: &mut Unstructured<'a>, ctx: &GenContext) -> Result<Self> {
+            let mut base: Self = u.arbitrary()?;
+
+            base.control = ctx.optional_control(u)?;
+            base.energy_supply = ctx.energy_supply(u)?;
 
             Ok(base)
         }
